@@ -2,17 +2,20 @@ name: Android Release Build & Sign
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       build_aab:
-        description: "Build Play Store App Bundle (.aab)"
+        description: "Build Play Store App Bundle (.aab) when release secrets are configured"
         required: false
         default: true
         type: boolean
       build_apk:
-        description: "Build Signed Release APK (.apk)"
+        description: "Build APK (.apk)"
         required: false
         default: true
         type: boolean
@@ -21,8 +24,8 @@ permissions:
   contents: write
 
 jobs:
-  build-release:
-    name: Build Signed Release (AAB & APK)
+  build-android:
+    name: Build Android App (Release / Debug)
     runs-on: ubuntu-latest
 
     steps:
@@ -35,30 +38,48 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Android SDK & Accept Licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -d "$ANDROID_HOME/cmdline-tools" ]; then
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Validate and decode Release Signing Keystore
+      - name: Check Release Signing Secrets
+        id: check_secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Missing GitHub Secrets! Please add KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD under Settings -> Secrets and variables -> Actions."
-            exit 1
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "${{ runner.temp }}/my-upload-key.jks"
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected. Building signed Play Store Release (.aab & .apk)."
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+            if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+              echo "::error::Release tag detected, but KEYSTORE_BASE64, STORE_PASSWORD, or KEY_PASSWORD secret is missing!"
+              exit 1
+            fi
+            echo "::warning::Release keystore secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set yet. Building signed Debug APK instead. Add the 3 secrets in GitHub Settings -> Secrets and variables -> Actions for Play Store Release (.aab/.apk)."
           fi
-          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "${{ runner.temp }}/my-upload-key.jks"
-          ls -lh "${{ runner.temp }}/my-upload-key.jks"
 
       - name: Build Signed Release AAB & APK
+        if: steps.check_secrets.outputs.has_release_key == 'true'
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g"
         run: |
           TASKS=""
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.build_aab }}" = "true" ]; then
@@ -69,8 +90,14 @@ jobs:
           fi
           ./gradlew $TASKS --no-daemon
 
+      - name: Build Debug APK (Fallback when release secrets are not configured)
+        if: steps.check_secrets.outputs.has_release_key != 'true'
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g"
+        run: ./gradlew :app:assembleDebug --no-daemon
+
       - name: Verify Signed Release APK
-        if: github.event_name != 'workflow_dispatch' || inputs.build_apk
+        if: steps.check_secrets.outputs.has_release_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_apk == true)
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
           if [ -n "$APKSIGNER" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
@@ -81,24 +108,32 @@ jobs:
         if: always()
         run: rm -f "${{ runner.temp }}/my-upload-key.jks"
 
-      - name: Upload Release AAB Artifact
-        if: github.event_name != 'workflow_dispatch' || inputs.build_aab
+      - name: Upload Signed Release AAB
+        if: steps.check_secrets.outputs.has_release_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_aab == true)
         uses: actions/upload-artifact@v4
         with:
           name: offline-pdf-editor-release-aab
           path: app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
 
-      - name: Upload Release APK Artifact
-        if: github.event_name != 'workflow_dispatch' || inputs.build_apk
+      - name: Upload Signed Release APK
+        if: steps.check_secrets.outputs.has_release_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_apk == true)
         uses: actions/upload-artifact@v4
         with:
           name: offline-pdf-editor-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
+      - name: Upload Debug APK (Fallback)
+        if: steps.check_secrets.outputs.has_release_key != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-pdf-editor-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
       - name: Publish GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.check_secrets.outputs.has_release_key == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
