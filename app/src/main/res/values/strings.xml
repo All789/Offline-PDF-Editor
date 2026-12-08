@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Offline PDF Editor</string>
+    <string name="tagline_offline">100% Offline Studio</string>
+    <string name="nav_home">Studio</string>
+    <string name="nav_tools">PDF Tools</string>
+    <string name="nav_editor">Direct Editor</string>
+    <string name="nav_files">Workspace</string>
+</resources>

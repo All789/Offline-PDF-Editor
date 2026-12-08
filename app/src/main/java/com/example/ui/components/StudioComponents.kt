@@ -1,0 +1,596 @@
+package com.example.ui.components
+
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.WorkspaceDocumentEntity
+import com.example.data.local.WorkspaceRepository
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+fun formatFileSize(bytes: Long): String {
+  if (bytes < 1024) return "$bytes B"
+  val kb = bytes / 1024.0
+  if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
+  val mb = kb / 1024.0
+  return String.format(Locale.US, "%.2f MB", mb)
+}
+
+fun formatTimestamp(ms: Long): String {
+  val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+  return fmt.format(Date(ms))
+}
+
+@Composable
+fun OfflineStudioBadge(modifier: Modifier = Modifier) {
+  Surface(
+    modifier = modifier,
+    shape = CircleShape,
+    color = MaterialTheme.colorScheme.tertiaryContainer,
+    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.CloudOff,
+        contentDescription = "Offline Mode Active",
+        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+        modifier = Modifier.size(13.dp),
+      )
+      Text(
+        text = "Offline",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onTertiaryContainer,
+      )
+    }
+  }
+}
+
+@Composable
+fun StudioToolCard(
+  title: String,
+  subtitle: String,
+  icon: ImageVector,
+  accentColor: Color,
+  containerColor: Color,
+  testTag: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Card(
+    modifier = modifier
+      .testTag(testTag)
+      .clip(MaterialTheme.shapes.medium)
+      .clickable(onClick = onClick),
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          modifier = Modifier
+            .size(40.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(containerColor),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = accentColor,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+          modifier = Modifier.size(16.dp),
+        )
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun ResultSuccessBanner(
+  title: String,
+  file: File,
+  mimeType: String,
+  onExportToDevice: (File, String) -> Unit,
+  onOpenInEditor: ((File) -> Unit)? = null,
+  modifier: Modifier = Modifier,
+) {
+  val context = LocalContext.current
+  val phoneFolder = if (mimeType.startsWith("image/")) "Pictures/OfflinePDFEditor" else "Downloads/OfflinePDFEditor"
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.medium,
+    color = MaterialTheme.colorScheme.tertiaryContainer,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.CheckCircle,
+          contentDescription = "Success",
+          tint = MaterialTheme.colorScheme.tertiary,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+          )
+          Text(
+            text = "Saved to Phone: $phoneFolder/${file.name} (${formatFileSize(file.length())})",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (onOpenInEditor != null && mimeType == "application/pdf") {
+          Button(
+            onClick = { onOpenInEditor(file) },
+            modifier = Modifier
+              .weight(1f)
+              .minimumInteractiveComponentSize()
+              .testTag("open_result_in_editor_button"),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.primary,
+            ),
+          ) {
+            Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Edit PDF")
+          }
+        }
+        Button(
+          onClick = {
+            if (file.exists()) {
+              runCatching {
+                val repo = WorkspaceRepository(context)
+                val shareIntent = repo.createShareIntent(file, mimeType)
+                context.startActivity(Intent.createChooser(shareIntent, "Share ${file.name}"))
+              }
+            }
+          },
+          modifier = Modifier
+            .weight(1f)
+            .minimumInteractiveComponentSize()
+            .testTag("share_result_button"),
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+        ) {
+          Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Share")
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun DocumentListItem(
+  doc: WorkspaceDocumentEntity,
+  onOpenInEditor: ((File) -> Unit)?,
+  onExport: (File, String) -> Unit,
+  onShare: (File, String) -> Unit,
+  onTogglePin: (WorkspaceDocumentEntity) -> Unit,
+  onDelete: (WorkspaceDocumentEntity) -> Unit,
+  onPreview: ((File, String) -> Unit)? = null,
+  modifier: Modifier = Modifier,
+) {
+  val isPdf = doc.mimeType == "application/pdf"
+  val file = File(doc.filePath)
+  val exists = file.exists()
+
+  Card(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("workspace_doc_card_${doc.id}"),
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(
+              if (isPdf) MaterialTheme.colorScheme.primaryContainer
+              else MaterialTheme.colorScheme.secondaryContainer
+            ),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = if (isPdf) Icons.Filled.Description else Icons.Filled.Image,
+            contentDescription = if (isPdf) "PDF file" else "Image file",
+            tint = if (isPdf) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+          )
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+          Text(
+            text = doc.fileName,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          val pageLabel = if (isPdf) "${doc.pageCount}p • " else ""
+          Text(
+            text = "$pageLabel${formatFileSize(doc.fileSizeBytes)} • ${doc.toolTag} • ${formatTimestamp(doc.createdAt)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        IconButton(
+          onClick = { onTogglePin(doc) },
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
+          Icon(
+            imageVector = if (doc.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+            contentDescription = if (doc.isPinned) "Unpin" else "Pin",
+            tint = if (doc.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      if (exists) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (isPdf && onOpenInEditor != null) {
+            OutlinedButton(
+              onClick = { onOpenInEditor(file) },
+              modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize()
+                .testTag("doc_edit_${doc.id}"),
+            ) {
+              Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(5.dp))
+              Text("Edit")
+            }
+          } else if (onPreview != null) {
+            OutlinedButton(
+              onClick = { onPreview(file, doc.mimeType) },
+              modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize()
+                .testTag("doc_preview_${doc.id}"),
+            ) {
+              Icon(Icons.Filled.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(5.dp))
+              Text("Zoom")
+            }
+          }
+          if (isPdf && onPreview != null) {
+            IconButton(
+              onClick = { onPreview(file, doc.mimeType) },
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("doc_preview_${doc.id}"),
+            ) {
+              Icon(Icons.Filled.ZoomIn, contentDescription = "Zoom preview")
+            }
+          }
+          IconButton(
+            onClick = { onShare(file, doc.mimeType) },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("doc_share_${doc.id}"),
+          ) {
+            Icon(Icons.Filled.Share, contentDescription = "Share file")
+          }
+          IconButton(
+            onClick = { onDelete(doc) },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("doc_delete_${doc.id}"),
+          ) {
+            Icon(
+              Icons.Filled.DeleteOutline,
+              contentDescription = "Delete file",
+              tint = MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "File no longer on disk",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+          TextButton(onClick = { onDelete(doc) }) { Text("Remove") }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun FluentRecentDocumentRow(
+  doc: WorkspaceDocumentEntity,
+  onOpenInEditor: ((File) -> Unit)?,
+  onShare: (File, String) -> Unit,
+  onPreview: ((File, String) -> Unit)? = null,
+  modifier: Modifier = Modifier,
+) {
+  val isPdf = doc.mimeType == "application/pdf"
+  val file = File(doc.filePath)
+  val exists = file.exists()
+
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .clickable(enabled = exists) {
+        if (isPdf && onOpenInEditor != null) onOpenInEditor(file)
+        else onPreview?.invoke(file, doc.mimeType)
+      }
+      .padding(horizontal = 14.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Box(
+      modifier = Modifier
+        .size(40.dp)
+        .clip(MaterialTheme.shapes.small)
+        .background(
+          if (isPdf) MaterialTheme.colorScheme.primaryContainer
+          else MaterialTheme.colorScheme.secondaryContainer
+        ),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = if (isPdf) Icons.Filled.Description else Icons.Filled.Image,
+        contentDescription = if (isPdf) "PDF" else "Image",
+        tint = if (isPdf) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+
+    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(
+        text = doc.fileName,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      val pageLabel = if (isPdf) "${doc.pageCount}p • " else ""
+      Text(
+        text = "$pageLabel${formatFileSize(doc.fileSizeBytes)} • ${formatTimestamp(doc.createdAt)}",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+
+    if (exists) {
+      if (isPdf && onOpenInEditor != null) {
+        IconButton(
+          onClick = { onOpenInEditor(file) },
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
+          Icon(
+            Icons.Filled.EditNote,
+            contentDescription = "Edit PDF",
+            tint = MaterialTheme.colorScheme.primary,
+          )
+        }
+      } else if (onPreview != null) {
+        IconButton(
+          onClick = { onPreview(file, doc.mimeType) },
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
+          Icon(
+            Icons.Filled.ZoomIn,
+            contentDescription = "Zoom preview",
+            tint = MaterialTheme.colorScheme.secondary,
+          )
+        }
+      }
+      IconButton(
+        onClick = { onShare(file, doc.mimeType) },
+        modifier = Modifier.minimumInteractiveComponentSize(),
+      ) {
+        Icon(
+          Icons.Filled.Share,
+          contentDescription = "Share file",
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun WorkspacePdfPickerDialog(
+  pdfDocuments: List<WorkspaceDocumentEntity>,
+  onPickFile: (File) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Pick from Offline Workspace") },
+    text = {
+      if (pdfDocuments.isEmpty()) {
+        Text(
+          text = "No saved workspace PDFs yet. Import a PDF from your device or create a sample PDF.",
+          style = MaterialTheme.typography.bodyMedium,
+        )
+      } else {
+        LazyColumn(
+          modifier = Modifier.height(280.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          items(pdfDocuments, key = { it.id }) { doc ->
+            val file = File(doc.filePath)
+            if (file.exists()) {
+              Surface(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(MaterialTheme.shapes.small)
+                  .clickable {
+                    onPickFile(file)
+                    onDismiss()
+                  },
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+              ) {
+                Row(
+                  modifier = Modifier.padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Icon(
+                    Icons.Filled.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      doc.fileName,
+                      style = MaterialTheme.typography.titleSmall,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      "${doc.pageCount} pages • ${formatFileSize(doc.fileSizeBytes)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("Close") }
+    },
+  )
+}

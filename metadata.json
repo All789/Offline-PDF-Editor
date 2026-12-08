@@ -1,0 +1,6 @@
+{
+  "name": "Offline PDF Editor",
+  "description": "Multipurpose offline PDF & image converter, page organizer (merge, split, rotate), and format-preserving direct PDF editor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
