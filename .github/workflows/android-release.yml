@@ -1,3 +1,4 @@
+
 name: Android Release Build & Sign
 
 on:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       build_aab:
-        description: "Build Play Store App Bundle (.aab) when release secrets are configured"
+        description: "Build Play Store App Bundle (.aab)"
         required: false
         default: true
         type: boolean
@@ -54,7 +55,15 @@ jobs:
             if [ -f debug.keystore.base64 ]; then
               tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
             else
-              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              keytool -genkey -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
 
@@ -69,24 +78,36 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+
             echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "${{ runner.temp }}/my-upload-key.jks"
-            if ! keytool -list -keystore "${{ runner.temp }}/my-upload-key.jks" -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
-              echo "::error::Invalid KEYSTORE_BASE64 or STORE_PASSWORD! keytool could not open my-upload-key.jks."
+
+            if ! keytool -list \
+              -keystore "${{ runner.temp }}/my-upload-key.jks" \
+              -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
+              echo "::error::Invalid keystore file or STORE_PASSWORD."
               exit 1
             fi
-            if ! keytool -list -alias upload -keystore "${{ runner.temp }}/my-upload-key.jks" -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
-              echo "::error::Keystore does not contain key alias 'upload'. app/build.gradle.kts expects alias 'upload'."
+
+            if ! keytool -list \
+              -alias my-key-alias \
+              -keystore "${{ runner.temp }}/my-upload-key.jks" \
+              -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
+              echo "::error::Keystore does not contain alias my-key-alias."
               exit 1
             fi
+
             echo "has_release_key=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets verified (alias: upload). Building signed Play Store Release (.aab & .apk)."
+            echo "Release keystore verified successfully (alias: my-key-alias)."
+
           else
             echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+
             if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-              echo "::error::Release tag detected, but KEYSTORE_BASE64, STORE_PASSWORD, or KEY_PASSWORD secret is missing!"
+              echo "::error::Release secrets are missing. Configure KEYSTORE_BASE64, STORE_PASSWORD and KEY_PASSWORD."
               exit 1
             fi
-            echo "::warning::Release keystore secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set yet. Building signed Debug APK instead. Add the 3 secrets in GitHub Settings -> Secrets and variables -> Actions for Play Store Release (.aab/.apk)."
+
+            echo "::warning::Release signing secrets are not configured. Building Debug APK instead."
           fi
 
       - name: Build Signed Release AAB & APK
@@ -98,19 +119,27 @@ jobs:
           JAVA_TOOL_OPTIONS: "-Djava.awt.headless=true"
         run: |
           TASKS=""
+
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.build_aab }}" = "true" ]; then
             TASKS="$TASKS :app:bundleRelease"
           fi
+
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.build_apk }}" = "true" ]; then
             TASKS="$TASKS :app:assembleRelease"
           fi
+
+          if [ -z "$TASKS" ]; then
+            echo "::error::No build task selected."
+            exit 1
+          fi
+
           ./gradlew $TASKS \
             --no-daemon \
             --max-workers=2 \
             --console=plain \
             "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g"
 
-      - name: Build Debug APK (Fallback when release secrets are not configured)
+      - name: Build Debug APK (Fallback)
         if: steps.check_secrets.outputs.has_release_key != 'true'
         env:
           JAVA_TOOL_OPTIONS: "-Djava.awt.headless=true"
@@ -125,8 +154,12 @@ jobs:
         if: steps.check_secrets.outputs.has_release_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_apk == true)
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+
           if [ -n "$APKSIGNER" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
             "$APKSIGNER" verify --verbose app/build/outputs/apk/release/app-release.apk
+          else
+            echo "::error::Release APK or apksigner not found."
+            exit 1
           fi
 
       - name: Clean up temporary keystore
