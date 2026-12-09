@@ -70,8 +70,16 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "${{ runner.temp }}/my-upload-key.jks"
+            if ! keytool -list -keystore "${{ runner.temp }}/my-upload-key.jks" -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
+              echo "::error::Invalid KEYSTORE_BASE64 or STORE_PASSWORD! keytool could not open my-upload-key.jks."
+              exit 1
+            fi
+            if ! keytool -list -alias upload -keystore "${{ runner.temp }}/my-upload-key.jks" -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
+              echo "::error::Keystore does not contain key alias 'upload'. app/build.gradle.kts expects alias 'upload'."
+              exit 1
+            fi
             echo "has_release_key=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets detected. Building signed Play Store Release (.aab & .apk)."
+            echo "Release signing secrets verified (alias: upload). Building signed Play Store Release (.aab & .apk)."
           else
             echo "has_release_key=false" >> "$GITHUB_OUTPUT"
             if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
@@ -87,7 +95,7 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g"
+          JAVA_TOOL_OPTIONS: "-Djava.awt.headless=true"
         run: |
           TASKS=""
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.build_aab }}" = "true" ]; then
@@ -96,13 +104,22 @@ jobs:
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.build_apk }}" = "true" ]; then
             TASKS="$TASKS :app:assembleRelease"
           fi
-          ./gradlew $TASKS --no-daemon
+          ./gradlew $TASKS \
+            --no-daemon \
+            --max-workers=2 \
+            --console=plain \
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g"
 
       - name: Build Debug APK (Fallback when release secrets are not configured)
         if: steps.check_secrets.outputs.has_release_key != 'true'
         env:
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g"
-        run: ./gradlew :app:assembleDebug --no-daemon
+          JAVA_TOOL_OPTIONS: "-Djava.awt.headless=true"
+        run: |
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --max-workers=2 \
+            --console=plain \
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g"
 
       - name: Verify Signed Release APK
         if: steps.check_secrets.outputs.has_release_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_apk == true)
