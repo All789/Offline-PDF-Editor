@@ -38,13 +38,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK & Accept Licenses
-        uses: android-actions/setup-android@v3
-
       - name: Accept Android SDK Licenses
         run: |
-          if [ -d "$ANDROID_HOME/cmdline-tools" ]; then
-            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          SDK_MANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name "sdkmanager" | sort -V | tail -n 1)
+          if [ -n "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
           fi
 
       - name: Make Gradle wrapper executable
