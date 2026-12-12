@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -44,6 +46,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +61,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.WorkspaceDocumentEntity
 import com.example.data.local.WorkspaceRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -186,7 +193,14 @@ fun ResultSuccessBanner(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val repo = remember(context) { WorkspaceRepository(context) }
+  val canPublicSave = remember(context) { repo.canAutoSaveToPublicPhoneMemory() }
   val phoneFolder = if (mimeType.startsWith("image/")) "Pictures/OfflinePDFEditor" else "Downloads/OfflinePDFEditor"
+  val locationSummary = if (canPublicSave) {
+    "Saved to Phone: $phoneFolder/${file.name} (${formatFileSize(file.length())})"
+  } else {
+    "Saved in Offline Workspace: ${file.name} (${formatFileSize(file.length())})"
+  }
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.medium,
@@ -213,7 +227,7 @@ fun ResultSuccessBanner(
             color = MaterialTheme.colorScheme.onTertiaryContainer,
           )
           Text(
-            text = "Saved to Phone: $phoneFolder/${file.name} (${formatFileSize(file.length())})",
+            text = locationSummary,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
             maxLines = 2,
@@ -242,14 +256,28 @@ fun ResultSuccessBanner(
             Text("Edit PDF")
           }
         }
+        OutlinedButton(
+          onClick = { onExportToDevice(file, mimeType) },
+          modifier = Modifier
+            .weight(1f)
+            .minimumInteractiveComponentSize()
+            .testTag("export_result_button"),
+        ) {
+          Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Export")
+        }
         Button(
           onClick = {
             if (file.exists()) {
               runCatching {
-                val repo = WorkspaceRepository(context)
                 val shareIntent = repo.createShareIntent(file, mimeType)
                 context.startActivity(Intent.createChooser(shareIntent, "Share ${file.name}"))
+              }.onFailure {
+                Toast.makeText(context, "No app found to share this file.", Toast.LENGTH_SHORT).show()
               }
+            } else {
+              Toast.makeText(context, "Output file is no longer available.", Toast.LENGTH_SHORT).show()
             }
           },
           modifier = Modifier
@@ -279,8 +307,10 @@ fun DocumentListItem(
   modifier: Modifier = Modifier,
 ) {
   val isPdf = doc.mimeType == "application/pdf"
-  val file = File(doc.filePath)
-  val exists = file.exists()
+  val file = remember(doc.filePath) { File(doc.filePath) }
+  val exists by produceState(initialValue = true, key1 = doc.filePath) {
+    value = withContext(Dispatchers.IO) { file.exists() }
+  }
 
   Card(
     modifier = modifier
@@ -437,8 +467,10 @@ fun FluentRecentDocumentRow(
   modifier: Modifier = Modifier,
 ) {
   val isPdf = doc.mimeType == "application/pdf"
-  val file = File(doc.filePath)
-  val exists = file.exists()
+  val file = remember(doc.filePath) { File(doc.filePath) }
+  val exists by produceState(initialValue = true, key1 = doc.filePath) {
+    value = withContext(Dispatchers.IO) { file.exists() }
+  }
 
   Row(
     modifier = modifier
@@ -546,8 +578,11 @@ fun WorkspacePdfPickerDialog(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(pdfDocuments, key = { it.id }) { doc ->
-            val file = File(doc.filePath)
-            if (file.exists()) {
+            val file = remember(doc.filePath) { File(doc.filePath) }
+            val exists by produceState(initialValue = true, key1 = doc.filePath) {
+              value = withContext(Dispatchers.IO) { file.exists() }
+            }
+            if (exists) {
               Surface(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -591,6 +626,56 @@ fun WorkspacePdfPickerDialog(
     },
     confirmButton = {
       TextButton(onClick = onDismiss) { Text("Close") }
+    },
+  )
+}
+
+@Composable
+fun ExitAppConfirmDialog(
+  onConfirmExit: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    icon = {
+      Icon(
+        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.error,
+      )
+    },
+    title = {
+      Text(text = "Exit App")
+    },
+    text = {
+      Text(
+        text = "Are you sure you want to exit Offline PDF Editor?",
+        style = MaterialTheme.typography.bodyMedium,
+      )
+    },
+    confirmButton = {
+      Button(
+        onClick = onConfirmExit,
+        colors = ButtonDefaults.buttonColors(
+          containerColor = MaterialTheme.colorScheme.error,
+          contentColor = MaterialTheme.colorScheme.onError,
+        ),
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("exit_confirm_yes_button"),
+      ) {
+        Text("Yes")
+      }
+    },
+    dismissButton = {
+      OutlinedButton(
+        onClick = onDismiss,
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("exit_confirm_no_button"),
+      ) {
+        Text("No")
+      }
     },
   )
 }

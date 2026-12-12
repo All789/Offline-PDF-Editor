@@ -18,6 +18,8 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -40,30 +42,37 @@ class PdfConverterEngine(
     val result = mutableListOf<PdfPageThumbnail>()
     val pdDoc = PDDocument.load(pdfFile)
     try {
-      ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-        PdfRenderer(pfd).use { renderer ->
-          for (i in 0 until renderer.pageCount) {
-            val bitmap = renderer.openPage(i).use { page ->
-              val scale = maxWidthPx.toFloat() / page.width.coerceAtLeast(1)
-              val w = (page.width * scale).toInt().coerceAtLeast(1)
-              val h = (page.height * scale).toInt().coerceAtLeast(1)
-              val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-              Canvas(bmp).drawColor(Color.WHITE)
-              page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-              bmp
-            }
-            val baseRotation = if (i < pdDoc.numberOfPages) pdDoc.getPage(i).rotation else 0
-            result.add(
-              PdfPageThumbnail(
-                originalPageIndex = i,
-                currentRotationDelta = 0,
-                baseRotation = baseRotation,
-                bitmap = bitmap,
-              )
-            )
+    ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+      PdfRenderer(pfd).use { renderer ->
+        val pageCount = renderer.pageCount
+        val adaptiveWidth = when {
+          pageCount > 120 -> min(maxWidthPx, 120)
+          pageCount > 50 -> min(maxWidthPx, 160)
+          else -> maxWidthPx
+        }
+        for (i in 0 until pageCount) {
+          currentCoroutineContext().ensureActive()
+          val bitmap = renderer.openPage(i).use { page ->
+            val scale = adaptiveWidth.toFloat() / page.width.coerceAtLeast(1)
+            val w = (page.width * scale).toInt().coerceIn(32, adaptiveWidth)
+            val h = (page.height * scale).toInt().coerceIn(32, (adaptiveWidth * 2.2f).toInt())
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp
           }
+          val baseRotation = if (i < pdDoc.numberOfPages) pdDoc.getPage(i).rotation else 0
+          result.add(
+            PdfPageThumbnail(
+              originalPageIndex = i,
+              currentRotationDelta = 0,
+              baseRotation = baseRotation,
+              bitmap = bitmap,
+            )
+          )
         }
       }
+    }
     } finally {
       pdDoc.close()
     }
@@ -86,11 +95,13 @@ class PdfConverterEngine(
         val validPages = selectedPageIndices.filter { it in 0 until renderer.pageCount }
         val total = validPages.size.coerceAtLeast(1)
         validPages.forEachIndexed { idx, pageIndex ->
+          currentCoroutineContext().ensureActive()
           onProgress(idx + 1, total)
           val bitmap = renderer.openPage(pageIndex).use { page ->
             val scale = dpi.dpi / 72f
-            val width = (page.width * scale).toInt().coerceIn(100, 4200)
-            val height = (page.height * scale).toInt().coerceIn(100, 5600)
+            val capLongSide = safeBitmapTargetLongSide(4000)
+            val width = (page.width * scale).toInt().coerceIn(100, capLongSide)
+            val height = (page.height * scale).toInt().coerceIn(100, (capLongSide * 1.35f).toInt())
             val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             Canvas(bmp).drawColor(Color.WHITE)
             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -135,8 +146,9 @@ class PdfConverterEngine(
     try {
       val total = imageUris.size.coerceAtLeast(1)
       imageUris.forEachIndexed { idx, uri ->
+        currentCoroutineContext().ensureActive()
         onProgress(idx + 1, total)
-        val bitmap = decodeOrientedBitmap(uri, maxDimension = 4200)
+        val bitmap = decodeOrientedBitmap(uri, maxDimension = safeBitmapTargetLongSide(3600))
           ?: throw IllegalStateException("Could not decode image #${idx + 1}")
 
         try {

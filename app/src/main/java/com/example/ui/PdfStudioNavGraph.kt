@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -39,7 +40,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,7 +59,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ads.AdManager
 import com.example.ads.AdMobBannerBar
+import com.example.ads.findActivity
 import com.example.data.local.WorkspaceRepository
+import com.example.ui.components.ExitAppConfirmDialog
 import com.example.ui.components.FullscreenZoomImageDialog
 import com.example.ui.components.FullscreenZoomPdfDialog
 import com.example.ui.screens.DirectEditorScreen
@@ -117,6 +122,7 @@ fun OfflinePdfStudioApp(
   val currentDestination = navBackStackEntry?.destination
   val context = LocalContext.current
   val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
 
   val allDocuments by studioViewModel.allDocuments.collectAsStateWithLifecycle()
   val pdfDocuments by studioViewModel.pdfDocuments.collectAsStateWithLifecycle()
@@ -163,7 +169,11 @@ fun OfflinePdfStudioApp(
         val repo = WorkspaceRepository(context)
         val intent = repo.createShareIntent(file, mime)
         context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
+      }.onFailure {
+        scope.launch { snackbarHostState.showSnackbar("No app found to share ${file.name}.") }
       }
+    } else {
+      scope.launch { snackbarHostState.showSnackbar("File is no longer available on disk.") }
     }
   }
 
@@ -181,6 +191,8 @@ fun OfflinePdfStudioApp(
   }
 
   var previewTarget by remember { mutableStateOf<Pair<File, String>?>(null) }
+  var showExitConfirmDialog by remember { mutableStateOf(false) }
+
   previewTarget?.let { (file, mime) ->
     if (mime == "application/pdf") {
       FullscreenZoomPdfDialog(
@@ -194,6 +206,25 @@ fun OfflinePdfStudioApp(
         onDismiss = { previewTarget = null },
       )
     }
+  }
+
+  BackHandler(
+    enabled = currentDestination?.route == StudioRoutes.HOME &&
+      previewTarget == null &&
+      !showExitConfirmDialog,
+  ) {
+    showExitConfirmDialog = true
+  }
+
+  if (showExitConfirmDialog) {
+    ExitAppConfirmDialog(
+      onConfirmExit = {
+        showExitConfirmDialog = false
+        editorViewModel.closeDocument()
+        context.findActivity()?.finishAffinity()
+      },
+      onDismiss = { showExitConfirmDialog = false },
+    )
   }
 
   val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()

@@ -14,6 +14,8 @@ import com.example.pdf.PdfAddedText
 import com.example.pdf.PdfHighlightItem
 import com.example.pdf.PdfInkStroke
 import com.example.pdf.PdfTextBlock
+import com.example.pdf.friendlyPdfError
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,8 +69,13 @@ class DirectEditorViewModel(application: Application) : AndroidViewModel(applica
   private val _uiState = MutableStateFlow(DirectEditorUiState())
   val uiState: StateFlow<DirectEditorUiState> = _uiState.asStateFlow()
 
+  private var openDocJob: Job? = null
+  private var pageLoadJob: Job? = null
+
   fun openPdfUri(uri: Uri) {
-    viewModelScope.launch {
+    openDocJob?.cancel()
+    pageLoadJob?.cancel()
+    openDocJob = viewModelScope.launch {
       _uiState.update { it.copy(isLoadingPage = true, errorMessage = null, savedOutputFile = null) }
       runCatching {
         val file = repository.copyUriToTempFile(uri, "editor")
@@ -77,24 +84,31 @@ class DirectEditorViewModel(application: Application) : AndroidViewModel(applica
       }.onSuccess { (file, name) ->
         loadNewDocument(file, name)
       }.onFailure { err ->
-        _uiState.update { it.copy(isLoadingPage = false, errorMessage = err.message ?: "Unable to open PDF") }
+        _uiState.update {
+          it.copy(isLoadingPage = false, errorMessage = friendlyPdfError(err, "Unable to open PDF."))
+        }
       }
     }
   }
 
   fun openLocalPdfFile(file: File) {
+    openDocJob?.cancel()
     loadNewDocument(file, file.name)
   }
 
   fun createAndOpenSamplePdf() {
-    viewModelScope.launch {
+    openDocJob?.cancel()
+    pageLoadJob?.cancel()
+    openDocJob = viewModelScope.launch {
       _uiState.update { it.copy(isLoadingPage = true, errorMessage = null) }
       runCatching {
         editorEngine.createSampleEditablePdf()
       }.onSuccess { file ->
         loadNewDocument(file, file.name)
       }.onFailure { err ->
-        _uiState.update { it.copy(isLoadingPage = false, errorMessage = err.message ?: "Failed to create sample") }
+        _uiState.update {
+          it.copy(isLoadingPage = false, errorMessage = friendlyPdfError(err, "Failed to create sample."))
+        }
       }
     }
   }
@@ -109,6 +123,12 @@ class DirectEditorViewModel(application: Application) : AndroidViewModel(applica
     loadPage(0)
   }
 
+  fun closeDocument() {
+    openDocJob?.cancel()
+    pageLoadJob?.cancel()
+    _uiState.value = DirectEditorUiState()
+  }
+
   fun goToPage(pageIndex: Int) {
     val total = _uiState.value.pageData?.totalPages ?: 1
     val target = pageIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
@@ -118,10 +138,19 @@ class DirectEditorViewModel(application: Application) : AndroidViewModel(applica
 
   private fun loadPage(pageIndex: Int) {
     val file = _uiState.value.sourceFile ?: return
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoadingPage = true, selectedBlock = null, pendingAddCoords = null, errorMessage = null) }
+    pageLoadJob?.cancel()
+    pageLoadJob = viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isLoadingPage = true,
+          selectedBlock = null,
+          activeInlineBlockId = null,
+          pendingAddCoords = null,
+          errorMessage = null,
+        )
+      }
       runCatching {
-        editorEngine.loadEditorPage(file, pageIndex, renderWidthPx = 2600)
+        editorEngine.loadEditorPage(file, pageIndex, renderWidthPx = 2400)
       }.onSuccess { data ->
         _uiState.update { state ->
           val existingBlocks = state.editedBlocksByPage[data.pageIndex]
@@ -138,7 +167,9 @@ class DirectEditorViewModel(application: Application) : AndroidViewModel(applica
           )
         }
       }.onFailure { err ->
-        _uiState.update { it.copy(isLoadingPage = false, errorMessage = err.message ?: "Failed to render page") }
+        _uiState.update {
+          it.copy(isLoadingPage = false, errorMessage = friendlyPdfError(err, "Failed to render page."))
+        }
       }
     }
   }
@@ -417,16 +448,21 @@ class DirectEditorViewModel(application: Application) : AndroidViewModel(applica
       }.onSuccess { outFile ->
         // Reload freshly saved PDF to show exact baked output while preserving edit capability
         loadNewDocument(outFile, outFile.name)
+        val bannerText = if (repository.canAutoSaveToPublicPhoneMemory()) {
+          "Saved to Phone: Downloads/OfflinePDFEditor/${outFile.name}"
+        } else {
+          "Saved in Workspace: ${outFile.name} (tap Export to save a copy to Downloads)"
+        }
         _uiState.update {
           it.copy(
             isSaving = false,
             savedOutputFile = outFile,
-            statusBanner = "Saved to Phone: Downloads/OfflinePDFEditor/${outFile.name}",
+            statusBanner = bannerText,
           )
         }
       }.onFailure { err ->
         _uiState.update {
-          it.copy(isSaving = false, errorMessage = err.message ?: "Failed to save edited PDF")
+          it.copy(isSaving = false, errorMessage = friendlyPdfError(err, "Failed to save edited PDF."))
         }
       }
     }

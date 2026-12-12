@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -124,10 +125,11 @@ fun PdfToImageScreen(
   }
 
   val activePdf = state.sourceFile
-  if (previewPdfPageIdx != null && activePdf != null) {
+  val pageIdx = previewPdfPageIdx
+  if (pageIdx != null && activePdf != null) {
     FullscreenZoomPdfDialog(
       pdfFile = activePdf,
-      initialPageIndex = previewPdfPageIdx!!,
+      initialPageIndex = pageIdx,
       onDismiss = { previewPdfPageIdx = null },
     )
   }
@@ -392,14 +394,25 @@ fun PdfToImageScreen(
 
         if (state.generatedImages.isNotEmpty()) {
           item {
+            val canPublicSave = remember(context) {
+              WorkspaceRepository(context).canAutoSaveToPublicPhoneMemory()
+            }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
               Text(
-                text = "Saved to Phone (${state.generatedImages.size} image(s))",
+                text = if (canPublicSave) {
+                  "Saved to Phone (${state.generatedImages.size} image(s))"
+                } else {
+                  "Saved in Offline Workspace (${state.generatedImages.size} image(s))"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.tertiary,
               )
               Text(
-                text = "Folder: Pictures/OfflinePDFEditor/",
+                text = if (canPublicSave) {
+                  "Folder: Pictures/OfflinePDFEditor/"
+                } else {
+                  "Tap Export on any image to save a copy to device storage"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -452,13 +465,23 @@ fun PdfToImageScreen(
                   Icon(Icons.Filled.ZoomIn, contentDescription = "Zoom image")
                 }
                 IconButton(
+                  onClick = { onExportFile(imgFile, state.format.mimeType) },
+                  modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                  Icon(Icons.Filled.Download, contentDescription = "Export image")
+                }
+                IconButton(
                   onClick = {
                     if (imgFile.exists()) {
                       runCatching {
                         val repo = WorkspaceRepository(context)
                         val intent = repo.createShareIntent(imgFile, state.format.mimeType)
                         context.startActivity(Intent.createChooser(intent, "Share ${imgFile.name}"))
+                      }.onFailure {
+                        Toast.makeText(context, "No app found to share image.", Toast.LENGTH_SHORT).show()
                       }
+                    } else {
+                      Toast.makeText(context, "Image file no longer available.", Toast.LENGTH_SHORT).show()
                     }
                   },
                   modifier = Modifier.minimumInteractiveComponentSize(),

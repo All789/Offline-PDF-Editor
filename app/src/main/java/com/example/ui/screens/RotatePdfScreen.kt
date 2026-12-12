@@ -112,8 +112,9 @@ fun RotatePdfScreen(
   }
 
   val activePdf = state.sourceFile
-  if (previewPagePair != null && activePdf != null) {
-    val (origIdx, rotDeg) = previewPagePair!!
+  val pagePair = previewPagePair
+  if (pagePair != null && activePdf != null) {
+    val (origIdx, rotDeg) = pagePair
     FullscreenZoomPdfDialog(
       pdfFile = activePdf,
       initialPageIndex = origIdx,

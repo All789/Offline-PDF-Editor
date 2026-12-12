@@ -11,6 +11,8 @@ import com.example.pdf.PageMarginPreset
 import com.example.pdf.PageSizePreset
 import com.example.pdf.PdfConverterEngine
 import com.example.pdf.PdfPageThumbnail
+import com.example.pdf.friendlyPdfError
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,8 +57,11 @@ class ConverterViewModel(application: Application) : AndroidViewModel(applicatio
   private val _imageToPdf = MutableStateFlow(ImageToPdfUiState())
   val imageToPdf: StateFlow<ImageToPdfUiState> = _imageToPdf.asStateFlow()
 
+  private var loadPdfJob: Job? = null
+
   fun loadPdfForImages(uri: Uri) {
-    viewModelScope.launch {
+    loadPdfJob?.cancel()
+    loadPdfJob = viewModelScope.launch {
       _pdfToImage.update { it.copy(isLoadingSource = true, errorMessage = null, generatedImages = emptyList()) }
       runCatching {
         val file = repository.copyUriToTempFile(uri, "pdf2img")
@@ -75,13 +80,16 @@ class ConverterViewModel(application: Application) : AndroidViewModel(applicatio
           )
         }
       }.onFailure { err ->
-        _pdfToImage.update { it.copy(isLoadingSource = false, errorMessage = err.message ?: "Failed to read PDF") }
+        _pdfToImage.update {
+          it.copy(isLoadingSource = false, errorMessage = friendlyPdfError(err, "Failed to read PDF."))
+        }
       }
     }
   }
 
   fun loadWorkspacePdfForImages(file: File) {
-    viewModelScope.launch {
+    loadPdfJob?.cancel()
+    loadPdfJob = viewModelScope.launch {
       _pdfToImage.update { it.copy(isLoadingSource = true, errorMessage = null, generatedImages = emptyList()) }
       runCatching {
         engine.renderPdfThumbnails(file, maxWidthPx = 240)
@@ -97,7 +105,9 @@ class ConverterViewModel(application: Application) : AndroidViewModel(applicatio
           )
         }
       }.onFailure { err ->
-        _pdfToImage.update { it.copy(isLoadingSource = false, errorMessage = err.message ?: "Failed to read PDF") }
+        _pdfToImage.update {
+          it.copy(isLoadingSource = false, errorMessage = friendlyPdfError(err, "Failed to read PDF."))
+        }
       }
     }
   }
@@ -150,7 +160,7 @@ class ConverterViewModel(application: Application) : AndroidViewModel(applicatio
         }
       }.onFailure { err ->
         _pdfToImage.update {
-          it.copy(isConverting = false, progressText = "", errorMessage = err.message ?: "Conversion failed")
+          it.copy(isConverting = false, progressText = "", errorMessage = friendlyPdfError(err, "Conversion failed."))
         }
       }
     }
@@ -222,7 +232,7 @@ class ConverterViewModel(application: Application) : AndroidViewModel(applicatio
         _imageToPdf.update { it.copy(isConverting = false, progressText = "", outputPdf = pdfFile) }
       }.onFailure { err ->
         _imageToPdf.update {
-          it.copy(isConverting = false, progressText = "", errorMessage = err.message ?: "PDF creation failed")
+          it.copy(isConverting = false, progressText = "", errorMessage = friendlyPdfError(err, "PDF creation failed."))
         }
       }
     }

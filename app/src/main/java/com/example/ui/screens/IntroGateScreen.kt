@@ -1,9 +1,10 @@
 package com.example.ui.screens
 
-import android.app.Activity
 import android.content.Intent
-import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.core.net.toUri
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -68,6 +69,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.ads.findActivity
+import com.example.ui.components.ExitAppConfirmDialog
 import kotlinx.coroutines.delay
 
 object DeveloperInfo {
@@ -90,6 +93,21 @@ fun IntroGateScreen(
   val logoAlpha = remember { Animatable(0f) }
   var showConsentCard by remember { mutableStateOf(false) }
   var declinedNotice by remember { mutableStateOf(false) }
+  var showExitConfirmDialog by remember { mutableStateOf(false) }
+
+  BackHandler(enabled = privacyAccepted == false && !showExitConfirmDialog) {
+    showExitConfirmDialog = true
+  }
+
+  if (showExitConfirmDialog) {
+    ExitAppConfirmDialog(
+      onConfirmExit = {
+        showExitConfirmDialog = false
+        context.findActivity()?.finishAffinity()
+      },
+      onDismiss = { showExitConfirmDialog = false },
+    )
+  }
 
   LaunchedEffect(Unit) {
     logoScale.animateTo(1f, animationSpec = tween(550, easing = FastOutSlowInEasing))
@@ -102,12 +120,10 @@ fun IntroGateScreen(
     when (privacyAccepted) {
       null -> Unit
       true -> {
-        // Brief branded logo intro before opening the workspace
-        delay(1050)
         onEnterApp()
       }
       false -> {
-        delay(650)
+        delay(180)
         showConsentCard = true
       }
     }
@@ -191,7 +207,7 @@ fun IntroGateScreen(
               modifier = Modifier.size(14.dp),
             )
             Text(
-              text = "100% Offline • Version ${BuildConfig.VERSION_NAME}",
+              text = "On-Device PDF Studio • Version ${BuildConfig.VERSION_NAME}",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onTertiaryContainer,
               fontWeight = FontWeight.SemiBold,
@@ -326,8 +342,14 @@ fun IntroGateScreen(
                   .clickable {
                     runCatching {
                       context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(DeveloperInfo.PRIVACY_POLICY_URL))
+                        Intent(Intent.ACTION_VIEW, DeveloperInfo.PRIVACY_POLICY_URL.toUri())
                       )
+                    }.onFailure {
+                      Toast.makeText(
+                        context,
+                        "No browser app found to open ${DeveloperInfo.PRIVACY_POLICY_URL}",
+                        Toast.LENGTH_LONG,
+                      ).show()
                     }
                   },
               ) {
@@ -397,7 +419,7 @@ fun IntroGateScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 TextButton(
-                  onClick = { (context as? Activity)?.finish() },
+                  onClick = { showExitConfirmDialog = true },
                   modifier = Modifier
                     .weight(1f)
                     .minimumInteractiveComponentSize()

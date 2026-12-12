@@ -1,13 +1,17 @@
 package com.example.data.local
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +30,35 @@ class WorkspaceRepository(private val context: Context) {
   fun getImagesDir(): File = File(context.filesDir, "workspace/images").apply { mkdirs() }
   fun getTempDir(): File = File(context.cacheDir, "pdf_work_temp").apply { mkdirs() }
 
+  fun canAutoSaveToPublicPhoneMemory(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      true
+    } else {
+      ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+      ) == PackageManager.PERMISSION_GRANTED
+    }
+  }
+
+  fun pruneStaleCacheFiles(maxAgeMs: Long = 24L * 60L * 60L * 1000L) {
+    val cutoff = System.currentTimeMillis() - maxAgeMs
+    runCatching {
+      getTempDir().listFiles()?.forEach { file ->
+        if (file.isFile && file.lastModified() < cutoff) {
+          file.delete()
+        }
+      }
+    }
+    runCatching {
+      val fontCacheDir = File(context.cacheDir, "pdf_fonts")
+      val fontFiles = fontCacheDir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+      if (fontFiles.size > 40) {
+        fontFiles.drop(40).forEach { it.delete() }
+      }
+    }
+  }
+
   fun createUniquePdfFile(baseName: String): File {
     val sanitized = baseName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "document" }
     val nameNoExt = sanitized.removeSuffix(".pdf")
@@ -40,21 +73,32 @@ class WorkspaceRepository(private val context: Context) {
 
   fun createUniqueImageFile(baseName: String, ext: String): File {
     val sanitized = baseName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "page" }
-    var candidate = File(getImagesDir(), "$sanitized.$ext")
+    val safeExt = ext.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "png" }
+    var candidate = File(getImagesDir(), "$sanitized.$safeExt")
     var index = 1
     while (candidate.exists()) {
-      candidate = File(getImagesDir(), "${sanitized}_$index.$ext")
+      candidate = File(getImagesDir(), "${sanitized}_$index.$safeExt")
       index++
     }
     return candidate
   }
 
   suspend fun copyUriToTempFile(uri: Uri, prefix: String = "input"): File = withContext(Dispatchers.IO) {
-    val displayName = resolveDisplayName(uri) ?: "${prefix}_${System.currentTimeMillis()}.pdf"
-    val target = File(getTempDir(), "${System.currentTimeMillis()}_$displayName")
+    val rawName = resolveDisplayName(uri) ?: "${prefix}_${System.currentTimeMillis()}.pdf"
+    val leafName = rawName.substringAfterLast('/').substringAfterLast('\\')
+    val sanitized = leafName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('.').ifBlank { "${prefix}.pdf" }
+    val tempDir = getTempDir()
+    val target = File(tempDir, "${System.currentTimeMillis()}_$sanitized")
+    require(target.canonicalPath.startsWith(tempDir.canonicalPath)) {
+      "Invalid file path."
+    }
     context.contentResolver.openInputStream(uri)?.use { input ->
       FileOutputStream(target).use { output -> input.copyTo(output) }
     } ?: throw IllegalStateException("Unable to open selected file stream.")
+    if (target.length() <= 0L) {
+      target.delete()
+      throw IllegalStateException("Selected file is empty.")
+    }
     target
   }
 
@@ -73,10 +117,11 @@ class WorkspaceRepository(private val context: Context) {
   }
 
   /**
-   * Saves the file directly into public Phone Memory:
+   * Saves the file directly into public Phone Memory when permitted:
    * - PDFs -> Downloads/OfflinePDFEditor/
    * - Images -> Pictures/OfflinePDFEditor/
-   * Uses zero-permission MediaStore on Android 10+ (API 29+).
+   * Uses zero-permission MediaStore on Android 10+ (API 29+), and requires
+   * WRITE_EXTERNAL_STORAGE on Android 7-9 (API 24-28).
    */
   suspend fun saveDirectToPhoneMemory(sourceFile: File, mimeType: String): String = withContext(Dispatchers.IO) {
     val isImage = mimeType.startsWith("image/")
@@ -119,6 +164,9 @@ class WorkspaceRepository(private val context: Context) {
       }
       return@withContext "$relativePath/${sourceFile.name}"
     } else {
+      if (!canAutoSaveToPublicPhoneMemory()) {
+        throw SecurityException("Storage permission not granted on Android 9 or lower.")
+      }
       @Suppress("DEPRECATION")
       val baseDir = Environment.getExternalStoragePublicDirectory(
         if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS
@@ -128,6 +176,12 @@ class WorkspaceRepository(private val context: Context) {
       FileInputStream(sourceFile).use { input ->
         FileOutputStream(destFile).use { output -> input.copyTo(output) }
       }
+      MediaScannerConnection.scanFile(
+        context,
+        arrayOf(destFile.absolutePath),
+        arrayOf(mimeType),
+        null,
+      )
       return@withContext destFile.absolutePath
     }
   }
@@ -138,8 +192,10 @@ class WorkspaceRepository(private val context: Context) {
     toolTag: String,
     pageCount: Int,
   ): WorkspaceDocumentEntity = withContext(Dispatchers.IO) {
-    // Automatically mirror every saved PDF / Image directly to Phone Memory
-    runCatching { saveDirectToPhoneMemory(file, mimeType) }
+    // Mirror saved PDF / Image directly to Phone Memory when permission/API allows
+    if (canAutoSaveToPublicPhoneMemory()) {
+      runCatching { saveDirectToPhoneMemory(file, mimeType) }
+    }
 
     val existing = dao.findByPath(file.absolutePath)
     val entity = WorkspaceDocumentEntity(

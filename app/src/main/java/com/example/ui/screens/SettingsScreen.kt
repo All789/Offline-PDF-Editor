@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -95,7 +95,7 @@ fun SettingsScreen(
 
   fun openUrl(url: String) {
     runCatching {
-      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+      context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     }.onFailure {
       copyText("URL", url)
     }
@@ -277,7 +277,7 @@ fun SettingsScreen(
                 trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
                 onClick = {
                   val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                    data = Uri.parse("mailto:${DeveloperInfo.EMAIL}")
+                    data = "mailto:${DeveloperInfo.EMAIL}".toUri()
                     putExtra(Intent.EXTRA_SUBJECT, "Offline PDF Editor Support")
                   }
                   runCatching { context.startActivity(mailIntent) }
@@ -397,7 +397,7 @@ fun SettingsScreen(
                     append(messageText.trim())
                   }
                   val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                    data = Uri.parse("mailto:")
+                    data = "mailto:".toUri()
                     putExtra(Intent.EXTRA_EMAIL, arrayOf(DeveloperInfo.EMAIL))
                     putExtra(Intent.EXTRA_SUBJECT, subject)
                     putExtra(Intent.EXTRA_TEXT, fullBody)

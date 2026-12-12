@@ -118,10 +118,11 @@ fun SplitPdfScreen(
   }
 
   val activePdf = state.sourceFile
-  if (previewPageIndex != null && activePdf != null) {
+  val pageIdx = previewPageIndex
+  if (pageIdx != null && activePdf != null) {
     FullscreenZoomPdfDialog(
       pdfFile = activePdf,
-      initialPageIndex = previewPageIndex!!,
+      initialPageIndex = pageIdx,
       onDismiss = { previewPageIndex = null },
     )
   }

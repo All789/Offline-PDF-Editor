@@ -8,6 +8,8 @@ import com.example.data.local.WorkspaceRepository
 import com.example.pdf.PdfConverterEngine
 import com.example.pdf.PdfPageThumbnail
 import com.example.pdf.PdfToolsEngine
+import com.example.pdf.friendlyPdfError
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +77,9 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
   private val _rotateState = MutableStateFlow(RotateUiState())
   val rotateState: StateFlow<RotateUiState> = _rotateState.asStateFlow()
 
+  private var splitLoadJob: Job? = null
+  private var rotateLoadJob: Job? = null
+
   // --- MERGE ---
   fun addMergeUris(uris: List<Uri>) {
     if (uris.isEmpty()) return
@@ -90,7 +95,9 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
       }.onSuccess { added ->
         _mergeState.update { it.copy(items = it.items + added, isProcessing = false) }
       }.onFailure { err ->
-        _mergeState.update { it.copy(isProcessing = false, errorMessage = err.message ?: "Failed to load PDF") }
+        _mergeState.update {
+          it.copy(isProcessing = false, errorMessage = friendlyPdfError(err, "Failed to load PDF."))
+        }
       }
     }
   }
@@ -103,7 +110,7 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
       }.onSuccess { item ->
         _mergeState.update { it.copy(items = it.items + item, outputFile = null, errorMessage = null) }
       }.onFailure { err ->
-        _mergeState.update { it.copy(errorMessage = err.message ?: "Failed to read PDF") }
+        _mergeState.update { it.copy(errorMessage = friendlyPdfError(err, "Failed to read PDF.")) }
       }
     }
   }
@@ -149,7 +156,7 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
         _mergeState.update { it.copy(isProcessing = false, statusText = "", outputFile = out) }
       }.onFailure { err ->
         _mergeState.update {
-          it.copy(isProcessing = false, statusText = "", errorMessage = err.message ?: "Merge failed")
+          it.copy(isProcessing = false, statusText = "", errorMessage = friendlyPdfError(err, "Merge failed."))
         }
       }
     }
@@ -157,7 +164,8 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
 
   // --- SPLIT ---
   fun loadSplitUri(uri: Uri) {
-    viewModelScope.launch {
+    splitLoadJob?.cancel()
+    splitLoadJob = viewModelScope.launch {
       _splitState.update { it.copy(isLoading = true, errorMessage = null, outputFiles = emptyList()) }
       runCatching {
         val file = repository.copyUriToTempFile(uri, "split")
@@ -177,13 +185,16 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
           )
         }
       }.onFailure { err ->
-        _splitState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Failed to load PDF") }
+        _splitState.update {
+          it.copy(isLoading = false, errorMessage = friendlyPdfError(err, "Failed to load PDF."))
+        }
       }
     }
   }
 
   fun loadSplitWorkspaceFile(file: File) {
-    viewModelScope.launch {
+    splitLoadJob?.cancel()
+    splitLoadJob = viewModelScope.launch {
       _splitState.update { it.copy(isLoading = true, errorMessage = null, outputFiles = emptyList()) }
       runCatching {
         converterEngine.renderPdfThumbnails(file, maxWidthPx = 220)
@@ -200,7 +211,9 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
           )
         }
       }.onFailure { err ->
-        _splitState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Failed to load PDF") }
+        _splitState.update {
+          it.copy(isLoading = false, errorMessage = friendlyPdfError(err, "Failed to load PDF."))
+        }
       }
     }
   }
@@ -261,14 +274,17 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
       }.onSuccess { files ->
         _splitState.update { it.copy(isProcessing = false, outputFiles = files) }
       }.onFailure { err ->
-        _splitState.update { it.copy(isProcessing = false, errorMessage = err.message ?: "Split failed") }
+        _splitState.update {
+          it.copy(isProcessing = false, errorMessage = friendlyPdfError(err, "Split failed."))
+        }
       }
     }
   }
 
   // --- ROTATE & ORGANIZE ---
   fun loadRotateUri(uri: Uri) {
-    viewModelScope.launch {
+    rotateLoadJob?.cancel()
+    rotateLoadJob = viewModelScope.launch {
       _rotateState.update { it.copy(isLoading = true, errorMessage = null, outputFile = null) }
       runCatching {
         val file = repository.copyUriToTempFile(uri, "rotate")
@@ -286,13 +302,16 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
           )
         }
       }.onFailure { err ->
-        _rotateState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Failed to load PDF") }
+        _rotateState.update {
+          it.copy(isLoading = false, errorMessage = friendlyPdfError(err, "Failed to load PDF."))
+        }
       }
     }
   }
 
   fun loadRotateWorkspaceFile(file: File) {
-    viewModelScope.launch {
+    rotateLoadJob?.cancel()
+    rotateLoadJob = viewModelScope.launch {
       _rotateState.update { it.copy(isLoading = true, errorMessage = null, outputFile = null) }
       runCatching {
         converterEngine.renderPdfThumbnails(file, maxWidthPx = 240)
@@ -307,7 +326,9 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
           )
         }
       }.onFailure { err ->
-        _rotateState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Failed to load PDF") }
+        _rotateState.update {
+          it.copy(isLoading = false, errorMessage = friendlyPdfError(err, "Failed to load PDF."))
+        }
       }
     }
   }
@@ -370,7 +391,9 @@ class PdfToolsViewModel(application: Application) : AndroidViewModel(application
       }.onSuccess { out ->
         _rotateState.update { it.copy(isProcessing = false, outputFile = out) }
       }.onFailure { err ->
-        _rotateState.update { it.copy(isProcessing = false, errorMessage = err.message ?: "Save failed") }
+        _rotateState.update {
+          it.copy(isProcessing = false, errorMessage = friendlyPdfError(err, "Save failed."))
+        }
       }
     }
   }

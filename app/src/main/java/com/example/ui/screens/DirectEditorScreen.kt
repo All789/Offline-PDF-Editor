@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface as AndroidTypeface
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -36,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -111,8 +114,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.Typeface as ComposeTypeface
 import androidx.compose.ui.text.input.ImeAction
@@ -123,6 +128,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.ads.AdManager
 import com.example.ads.findActivity
 import com.example.data.local.WorkspaceDocumentEntity
@@ -134,7 +140,12 @@ import com.example.ui.components.WorkspacePdfPickerDialog
 import com.example.ui.components.ZoomableViewport
 import com.example.viewmodel.DirectEditorViewModel
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
+
+private val PdfSansFontFamily = FontFamily(Font(R.font.arimo, FontWeight.Normal))
+private val PdfSerifFontFamily = FontFamily(Font(R.font.tinos, FontWeight.Normal))
+private val PdfMonoFontFamily = FontFamily(Font(R.font.cousine, FontWeight.Normal))
 
 @Composable
 fun DirectEditorScreen(
@@ -147,6 +158,7 @@ fun DirectEditorScreen(
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   var showWorkspacePicker by remember { mutableStateOf(false) }
+  var showDiscardConfirmDialog by remember { mutableStateOf(false) }
   var zoomScale by remember { mutableFloatStateOf(1.0f) }
   var panOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -160,6 +172,12 @@ fun DirectEditorScreen(
   LaunchedEffect(state.currentPageIndex, state.sourceFile) {
     zoomScale = 1.0f
     panOffset = Offset.Zero
+  }
+
+  LaunchedEffect(state.sourceFile) {
+    if (state.sourceFile == null) {
+      showDiscardConfirmDialog = false
+    }
   }
 
   var lastAdOutputPath by remember { mutableStateOf<String?>(null) }
@@ -197,6 +215,64 @@ fun DirectEditorScreen(
     val id = state.activeInlineBlockId ?: return
     viewModel.commitInlineEdit(id, activeDraftText)
     focusManager.clearFocus()
+  }
+
+  fun requestCloseDocument() {
+    if (state.isSaving) return
+    commitActiveInlineIfAny()
+    if (state.hasUnsavedChanges) {
+      showDiscardConfirmDialog = true
+    } else {
+      viewModel.closeDocument()
+    }
+  }
+
+  if (showDiscardConfirmDialog) {
+    AlertDialog(
+      onDismissRequest = { showDiscardConfirmDialog = false },
+      title = { Text("Close PDF?") },
+      text = {
+        Text("You have unsaved edits. Discard your changes and return to the blank editor screen?")
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDiscardConfirmDialog = false
+            viewModel.closeDocument()
+          },
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("editor_discard_yes_button"),
+        ) {
+          Text("Yes")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showDiscardConfirmDialog = false },
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("editor_discard_no_button"),
+        ) {
+          Text("No")
+        }
+      },
+    )
+  }
+
+  BackHandler(
+    enabled = showDiscardConfirmDialog ||
+      state.activeInlineBlockId != null ||
+      state.pendingAddCoords != null ||
+      state.sourceFile != null ||
+      state.isLoadingPage,
+  ) {
+    when {
+      showDiscardConfirmDialog -> showDiscardConfirmDialog = false
+      state.pendingAddCoords != null -> viewModel.dismissPendingAdd()
+      state.activeInlineBlockId != null -> commitActiveInlineIfAny()
+      else -> requestCloseDocument()
+    }
   }
 
   Column(modifier = modifier.fillMaxSize()) {
@@ -240,6 +316,40 @@ fun DirectEditorScreen(
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            state.errorMessage?.let { err ->
+              Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = err,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                  )
+                  IconButton(
+                    onClick = { viewModel.dismissStatus() },
+                    modifier = Modifier.size(28.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Close,
+                      contentDescription = "Dismiss error",
+                      tint = MaterialTheme.colorScheme.onErrorContainer,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                }
+              }
+            }
 
             Button(
               onClick = { openPdfLauncher.launch(arrayOf("application/pdf")) },
@@ -295,12 +405,24 @@ fun DirectEditorScreen(
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+            .padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+          IconButton(
+            onClick = { requestCloseDocument() },
+            enabled = !state.isSaving,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("editor_close_document_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+              contentDescription = "Close PDF and return to editor home",
+            )
+          }
           Text(
-            text = state.sourceDisplayName,
+            text = state.sourceDisplayName.ifBlank { "Opening PDF..." },
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -466,7 +588,7 @@ fun DirectEditorScreen(
                     Icon(Icons.Filled.Remove, contentDescription = "Decrease font size", modifier = Modifier.size(16.dp))
                   }
                   Text(
-                    text = "${String.format("%.1f", currentFontSizePt)}pt",
+                    text = "${String.format(Locale.US, "%.1f", currentFontSizePt)}pt",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                   )
@@ -549,11 +671,18 @@ fun DirectEditorScreen(
               )
               if (saved != null && saved.exists()) {
                 TextButton(
+                  onClick = { onExportFile(saved, "application/pdf") }
+                ) {
+                  Text("Export")
+                }
+                TextButton(
                   onClick = {
                     runCatching {
                       val repo = WorkspaceRepository(context)
                       val intent = repo.createShareIntent(saved, "application/pdf")
                       context.startActivity(Intent.createChooser(intent, "Share ${saved.name}"))
+                    }.onFailure {
+                      Toast.makeText(context, "No app found to share PDF.", Toast.LENGTH_SHORT).show()
                     }
                   }
                 ) {
@@ -779,13 +908,13 @@ fun DirectEditorScreen(
                 val useEmbedded = block.fontOverride == EditorFontChoice.PRESERVE_ORIGINAL &&
                   embeddedFontFamily != null
                 val displayFont = when {
-                  useEmbedded -> embeddedFontFamily!!
-                  block.fontOverride == EditorFontChoice.SERIF -> FontFamily.Serif
-                  block.fontOverride == EditorFontChoice.MONO -> FontFamily.Monospace
-                  block.fontOverride == EditorFontChoice.SANS -> FontFamily.SansSerif
-                  block.isMonospace -> FontFamily.Monospace
-                  block.isSerif -> FontFamily.Serif
-                  else -> FontFamily.SansSerif
+                  useEmbedded -> embeddedFontFamily
+                  block.fontOverride == EditorFontChoice.SERIF -> PdfSerifFontFamily
+                  block.fontOverride == EditorFontChoice.MONO -> PdfMonoFontFamily
+                  block.fontOverride == EditorFontChoice.SANS -> PdfSansFontFamily
+                  block.isMonospace -> PdfMonoFontFamily
+                  block.isSerif -> PdfSerifFontFamily
+                  else -> PdfSansFontFamily
                 }
                 val effectiveWeight = if (useEmbedded) {
                   FontWeight.Normal
@@ -799,6 +928,13 @@ fun DirectEditorScreen(
                 } else {
                   FontStyle.Normal
                 }
+                val effectiveSynthesis = when {
+                  useEmbedded -> FontSynthesis.None
+                  effectiveWeight >= FontWeight.SemiBold && effectiveStyle == FontStyle.Italic -> FontSynthesis.All
+                  effectiveWeight >= FontWeight.SemiBold -> FontSynthesis.Weight
+                  effectiveStyle == FontStyle.Italic -> FontSynthesis.Style
+                  else -> FontSynthesis.None
+                }
                 val targetFontPt = block.customFontSizePt ?: block.fontSizePt
                 val fontSp = with(density) { (targetFontPt * scaleY).toSp() }
                 val textColor = Color(block.customColorInt ?: block.textColorInt)
@@ -808,6 +944,7 @@ fun DirectEditorScreen(
                   fontFamily = displayFont,
                   fontWeight = effectiveWeight,
                   fontStyle = effectiveStyle,
+                  fontSynthesis = effectiveSynthesis,
                   fontSize = fontSp,
                   lineHeight = fontSp * 1.18f,
                   platformStyle = PlatformTextStyle(includeFontPadding = false),
@@ -880,20 +1017,20 @@ fun DirectEditorScreen(
                   val measuredTextWidthDp = with(density) {
                     ((measuredLayout?.size?.width ?: 0).toFloat()).toDp()
                   }
-                  val maskWidthDp = maxOf(clampedWidthDp, measuredTextWidthDp).coerceAtMost(maxRemainingWidthDp)
-                  val maskHeightDp = if (lineCount <= 1) {
-                    heightDp
-                  } else {
-                    val multiH = with(density) {
-                      ((measuredLayout?.size?.height ?: 0).toFloat()).toDp()
-                    }
-                    maxOf(heightDp, multiH)
+                  val maskWidthDp = maxOf(clampedWidthDp, measuredTextWidthDp + 2.dp).coerceAtMost(maxRemainingWidthDp)
+                  val maskTopPx = minOf(topPx, exactTextTopPx)
+                  val maskBottomPx = maxOf(
+                    topPx + with(density) { heightDp.roundToPx() },
+                    exactTextTopPx + (measuredLayout?.size?.height ?: 0),
+                  )
+                  val maskHeightDp = with(density) {
+                    (maskBottomPx - maskTopPx).coerceAtLeast(10).toDp()
                   }
 
-                  // 3a. Tight background erase mask locked strictly over the original glyph bounds (preserves cell borders)
+                  // 3a. Tight background erase mask locked over original glyph bounds + edited box
                   Box(
                     modifier = Modifier
-                      .offset { IntOffset((leftPx - 1).coerceAtLeast(0), topPx) }
+                      .offset { IntOffset((leftPx - 1).coerceAtLeast(0), maskTopPx) }
                       .size(width = maskWidthDp, height = maskHeightDp)
                       .background(Color(block.backgroundColorInt))
                       .then(
@@ -957,9 +1094,9 @@ fun DirectEditorScreen(
                   ((pageData.pageWidthPt - added.pdfX - rightMarginPt).coerceAtLeast(24f) * scaleX).toDp()
                 }
                 val fontFamily = when (added.fontChoice) {
-                  EditorFontChoice.SERIF -> FontFamily.Serif
-                  EditorFontChoice.MONO -> FontFamily.Monospace
-                  else -> FontFamily.SansSerif
+                  EditorFontChoice.SERIF -> PdfSerifFontFamily
+                  EditorFontChoice.MONO -> PdfMonoFontFamily
+                  else -> PdfSansFontFamily
                 }
                 val fontSp = with(density) { (added.fontSizePt * scaleY).toSp() }
                 Text(
@@ -968,6 +1105,7 @@ fun DirectEditorScreen(
                     color = Color(added.colorInt),
                     fontFamily = fontFamily,
                     fontWeight = if (added.isBold) FontWeight.Bold else FontWeight.Normal,
+                    fontSynthesis = if (added.isBold) FontSynthesis.Weight else FontSynthesis.None,
                     fontSize = fontSp,
                     lineHeight = fontSp * 1.25f,
                     platformStyle = PlatformTextStyle(includeFontPadding = false),

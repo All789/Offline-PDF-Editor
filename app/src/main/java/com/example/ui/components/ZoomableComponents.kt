@@ -73,12 +73,12 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size as CoilSize
+import com.example.pdf.safeBitmapTargetLongSide
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -402,27 +402,33 @@ fun FullscreenZoomPdfDialog(
   var scale by remember { mutableFloatStateOf(1f) }
   var offset by remember { mutableStateOf(Offset.Zero) }
 
+  var previewError by remember { mutableStateOf<String?>(null) }
+
   LaunchedEffect(pdfFile, currentPage) {
     isLoading = true
+    previewError = null
     scale = 1f
     offset = Offset.Zero
     renderedWidthPx = 0
     val result = withContext(Dispatchers.IO) {
-      renderPdfPageAtResolution(pdfFile, currentPage, desiredLongSidePx = 2200)
+      renderPdfPageAtResolution(pdfFile, currentPage, desiredLongSidePx = safeBitmapTargetLongSide(2200))
     }
     if (result != null) {
       totalPages = result.first
       renderedBitmap = result.second
       renderedWidthPx = max(result.second.width, result.second.height)
+    } else {
+      previewError = "Unable to render this PDF page. The file may be encrypted or corrupted."
     }
     isLoading = false
   }
 
-  // Auto-upgrade to ultra-HD 4000px render when zooming in so text stays razor-sharp
+  // Auto-upgrade to ultra-HD render when zooming in, bounded by device memory cap
   LaunchedEffect(pdfFile, currentPage, scale > 1.35f) {
-    if (scale > 1.35f && renderedWidthPx in 1..3200) {
+    val hdTarget = safeBitmapTargetLongSide(3600)
+    if (scale > 1.35f && renderedWidthPx in 1 until (hdTarget - 200)) {
       val hd = withContext(Dispatchers.IO) {
-        renderPdfPageAtResolution(pdfFile, currentPage, desiredLongSidePx = 4000)
+        renderPdfPageAtResolution(pdfFile, currentPage, desiredLongSidePx = hdTarget)
       }
       if (hd != null) {
         renderedBitmap = hd.second
@@ -445,6 +451,15 @@ fun FullscreenZoomPdfDialog(
         CircularProgressIndicator(
           modifier = Modifier.align(Alignment.Center),
           color = Color.White,
+        )
+      } else if (previewError != null && renderedBitmap == null) {
+        Text(
+          text = previewError.orEmpty(),
+          color = Color.White,
+          style = MaterialTheme.typography.bodyMedium,
+          modifier = Modifier
+            .align(Alignment.Center)
+            .padding(24.dp),
         )
       } else {
         renderedBitmap?.let { bmp ->
@@ -574,15 +589,17 @@ private fun renderPdfPageAtResolution(
   return runCatching {
     ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
       PdfRenderer(pfd).use { renderer ->
-        val count = renderer.pageCount.coerceAtLeast(1)
+        val count = renderer.pageCount
+        if (count <= 0) return null
         val safeIdx = pageIndex.coerceIn(0, count - 1)
+        val cappedTarget = safeBitmapTargetLongSide(desiredLongSidePx)
         val bmp = renderer.openPage(safeIdx).use { page ->
           val pw = page.width.coerceAtLeast(1)
           val ph = page.height.coerceAtLeast(1)
           val longSide = max(pw, ph)
-          val factor = desiredLongSidePx.toFloat() / longSide.toFloat()
-          val w = (pw * factor).toInt().coerceIn(200, 4200)
-          val h = (ph * factor).toInt().coerceIn(200, 4600)
+          val factor = cappedTarget.toFloat() / longSide.toFloat()
+          val w = (pw * factor).toInt().coerceIn(200, cappedTarget)
+          val h = (ph * factor).toInt().coerceIn(200, cappedTarget)
           val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
           AndroidCanvas(bitmap).drawColor(AndroidColor.WHITE)
           page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

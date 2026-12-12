@@ -1,5 +1,6 @@
 package com.example.pdf
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -9,14 +10,28 @@ import android.os.ParcelFileDescriptor
 import com.example.R
 import com.example.data.local.WorkspaceRepository
 import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorN
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorSpace
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceCMYKColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceGrayColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceRGBColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetStrokingColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetStrokingColorN
+import com.tom_roush.pdfbox.contentstream.operator.color.SetStrokingColorSpace
+import com.tom_roush.pdfbox.contentstream.operator.color.SetStrokingDeviceCMYKColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetStrokingDeviceGrayColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetStrokingDeviceRGBColor
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSNumber
 import com.tom_roush.pdfbox.cos.COSString
 import com.tom_roush.pdfbox.pdfparser.PDFStreamParser
 import com.tom_roush.pdfbox.pdfwriter.ContentStreamWriter
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
@@ -25,7 +40,6 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
-import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +50,7 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Direct Format-Preserving Offline PDF Editor Engine.
@@ -62,9 +77,12 @@ class DirectPdfEditorEngine(
     ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
       PdfRenderer(pfd).use { renderer ->
         totalPages = renderer.pageCount
-        val safeIdx = pageIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+        require(totalPages > 0) { "PDF contains no pages." }
+        val safeIdx = pageIndex.coerceIn(0, totalPages - 1)
+        val cappedLongSide = safeBitmapTargetLongSide(renderWidthPx)
         renderedBitmap = renderer.openPage(safeIdx).use { page ->
-          val scale = renderWidthPx.toFloat() / page.width.coerceAtLeast(1)
+          val longSide = max(page.width, page.height).coerceAtLeast(1)
+          val scale = cappedLongSide.toFloat() / longSide.toFloat()
           val w = (page.width * scale).toInt().coerceAtLeast(1)
           val h = (page.height * scale).toInt().coerceAtLeast(1)
           val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -92,12 +110,19 @@ class DirectPdfEditorEngine(
       val ttfPathCache = IdentityHashMap<PDFont, String?>()
       val sampledBlocks = stripper.blocks.map { block ->
         val bg = sampleBackgroundColor(renderedBitmap, block, displayW, displayH)
-        val fg = if (block.textColorInt != Color.TRANSPARENT &&
-          abs(luminance(block.textColorInt) - luminance(bg)) > 20f
-        ) {
-          block.textColorInt
+        val alpha = stripper.blockAlphas[block.id] ?: 1f
+        val vectorColor = if (block.textColorInt != Color.TRANSPARENT) {
+          blendOverBackground(block.textColorInt, bg, alpha)
         } else {
-          sampleTextColor(renderedBitmap, block, displayW, displayH, bg)
+          Color.TRANSPARENT
+        }
+        val fg = if (vectorColor != Color.TRANSPARENT &&
+          abs(luminance(vectorColor) - luminance(bg)) > 16f
+        ) {
+          vectorColor
+        } else {
+          val sampled = sampleTextColor(renderedBitmap, block, displayW, displayH, bg)
+          if (sampled != Color.TRANSPARENT) sampled else if (vectorColor != Color.TRANSPARENT) vectorColor else Color.rgb(34, 34, 34)
         }
         val verifiedWeight = when {
           !block.isBold -> block.fontWeight
@@ -146,11 +171,28 @@ class DirectPdfEditorEngine(
 
     val blocks = mutableListOf<PdfTextBlock>()
     val blockFonts = HashMap<String, PDFont>()
+    val blockAlphas = HashMap<String, Float>()
     private val positionColors = IdentityHashMap<TextPosition, Int>()
+    private val positionAlphas = IdentityHashMap<TextPosition, Float>()
     private val positionStrokeBold = IdentityHashMap<TextPosition, Boolean>()
 
     init {
       sortByPosition = true
+      // PDFTextStripper's base LegacyPDFStreamEngine omits color operators, causing
+      // graphicsState.nonStrokingColor to always default to pure black (0x000000).
+      // Register all PDF color operators so exact RGB/CMYK/Gray vector colors are preserved.
+      addOperator(SetStrokingColorSpace())
+      addOperator(SetNonStrokingColorSpace())
+      addOperator(SetStrokingDeviceCMYKColor())
+      addOperator(SetNonStrokingDeviceCMYKColor())
+      addOperator(SetNonStrokingDeviceRGBColor())
+      addOperator(SetStrokingDeviceRGBColor())
+      addOperator(SetNonStrokingDeviceGrayColor())
+      addOperator(SetStrokingDeviceGrayColor())
+      addOperator(SetStrokingColor())
+      addOperator(SetStrokingColorN())
+      addOperator(SetNonStrokingColor())
+      addOperator(SetNonStrokingColorN())
     }
 
     override fun processTextPosition(text: TextPosition) {
@@ -160,15 +202,31 @@ class DirectPdfEditorEngine(
       if (tpFont != null && !tpUni.isNullOrEmpty() && tpCodes != null && tpCodes.isNotEmpty()) {
         PdfFontPreserver.recordObservedTextPosition(tpFont, tpUni, tpCodes[0], fontIndex)
       }
-      val rgbInt = runCatching {
-        val gs = graphicsState
-        val rgb = gs.nonStrokingColor.toRGB()
-        (0xFF shl 24) or (rgb and 0xFFFFFF)
-      }.getOrNull()
-      if (rgbInt != null) {
-        positionColors[text] = rgbInt
-      }
       val mode = runCatching { graphicsState.textState.renderingMode }.getOrNull()
+      val isStrokeOnly = mode == RenderingMode.STROKE || mode == RenderingMode.STROKE_CLIP
+      val isInvisible = mode == RenderingMode.NEITHER || mode == RenderingMode.NEITHER_CLIP
+      val rgbInt = if (isInvisible) {
+        Color.TRANSPARENT
+      } else {
+        runCatching {
+          val gs = graphicsState
+          val pdColor = if (isStrokeOnly) gs.strokingColor else gs.nonStrokingColor
+          if (pdColor.isPattern || pdColor.colorSpace == null) {
+            Color.TRANSPARENT
+          } else {
+            val rgb = pdColor.toRGB()
+            (0xFF shl 24) or (rgb and 0xFFFFFF)
+          }
+        }.getOrDefault(Color.TRANSPARENT)
+      }
+      if (rgbInt != Color.TRANSPARENT) {
+        positionColors[text] = rgbInt
+        val alpha = runCatching {
+          if (isStrokeOnly) graphicsState.alphaConstant.toFloat()
+          else graphicsState.nonStrokeAlphaConstant.toFloat()
+        }.getOrDefault(1f).coerceIn(0f, 1f)
+        positionAlphas[text] = alpha
+      }
       if (mode == RenderingMode.FILL_STROKE || mode == RenderingMode.FILL_STROKE_CLIP) {
         positionStrokeBold[text] = true
       }
@@ -178,14 +236,18 @@ class DirectPdfEditorEngine(
     override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
       if (textPositions.isEmpty() || text.isBlank()) return
 
-      // Split into visually cohesive line segments if there are huge horizontal tab gaps
+      // Split into visually cohesive line segments if there are huge horizontal tab gaps,
+      // or an explicit mid-line color/style change on non-whitespace glyphs.
       val segments = mutableListOf<MutableList<TextPosition>>()
       var currentSeg = mutableListOf<TextPosition>()
+      var lastVisibleStyled: TextPosition? = null
 
       for (tp in textPositions) {
         if (tp.unicode.isNullOrEmpty()) continue
+        val tpVisible = !tp.unicode.isNullOrBlank()
         if (currentSeg.isEmpty()) {
           currentSeg.add(tp)
+          if (tpVisible) lastVisibleStyled = tp
         } else {
           val prev = currentSeg.last()
           val prevEnd = prev.xDirAdj + prev.widthDirAdj
@@ -194,11 +256,31 @@ class DirectPdfEditorEngine(
           val sameLine = abs(tp.yDirAdj - prev.yDirAdj) < max(prev.fontSizeInPt * 0.45f, 3f)
           val sameFontSize = abs(tp.fontSizeInPt - prev.fontSizeInPt) < 1.5f
 
-          if (sameLine && sameFontSize && gap < spaceThreshold) {
+          val ref = lastVisibleStyled
+          val sameColorAndWeight = if (!tpVisible || ref == null) {
+            true
+          } else {
+            val c1 = positionColors[ref]
+            val c2 = positionColors[tp]
+            val colorMatch = if (c1 != null && c2 != null) colorDistance(c1, c2) <= 32 else true
+            val styleMatch = if (ref.font === tp.font) {
+              true
+            } else {
+              val n1 = ref.font?.name?.substringAfter('+').orEmpty().lowercase()
+              val n2 = tp.font?.name?.substringAfter('+').orEmpty().lowercase()
+              (n1.contains("bold") == n2.contains("bold")) &&
+                ((n1.contains("italic") || n1.contains("oblique")) == (n2.contains("italic") || n2.contains("oblique")))
+            }
+            colorMatch && styleMatch
+          }
+
+          if (sameLine && sameFontSize && gap < spaceThreshold && sameColorAndWeight) {
             currentSeg.add(tp)
+            if (tpVisible) lastVisibleStyled = tp
           } else {
             segments.add(currentSeg)
             currentSeg = mutableListOf(tp)
+            lastVisibleStyled = if (tpVisible) tp else null
           }
         }
       }
@@ -267,7 +349,9 @@ class DirectPdfEditorEngine(
           (descriptor?.isSerif == true) ||
             lower.contains("times") || lower.contains("serif") || lower.contains("georgia") ||
             lower.contains("garamond") || lower.contains("cambria") || lower.contains("palatino") ||
-            lower.contains("roman")
+            lower.contains("roman") || lower.contains("tinos") || lower.contains("baskerville") ||
+            lower.contains("caslon") || lower.contains("century") || lower.contains("charter") ||
+            lower.contains("minion") || lower.contains("bookman") || lower.contains("book antiqua")
           )
 
         val matchedBaseFont = when {
@@ -304,20 +388,22 @@ class DirectPdfEditorEngine(
 
         val effectiveH = max(actualGlyphH * 1.06f, fontSize * 0.80f)
 
-        // Tight vertical bounds around actual glyphs so neighboring lines and table borders are never clipped
+        // Tight vertical bounds around actual glyphs including full descender depth
         val topFromTop = (baselineFromTop - effectiveH).coerceAtLeast(0f)
-        val bottomFromTop = (baselineFromTop + fontSize * 0.16f).coerceAtMost(displayHeightPt)
+        val bottomFromTop = (baselineFromTop + fontSize * 0.21f).coerceAtMost(displayHeightPt)
 
         // Convert to bottom-left origin coordinates matching page display size
         val pdfYBottom = (displayHeightPt - bottomFromTop).coerceAtLeast(0f)
         val pdfBaselineY = (displayHeightPt - baselineFromTop).coerceAtLeast(0f)
-        val pdfHeight = (bottomFromTop - topFromTop).coerceAtLeast(fontSize * 0.88f)
+        val pdfHeight = (bottomFromTop - topFromTop).coerceAtLeast(fontSize * 0.92f)
 
-        val exactVectorColor = seg.firstOrNull { !it.unicode.isNullOrBlank() }
-          ?.let { positionColors[it] } ?: Color.TRANSPARENT
+        val firstVisible = seg.firstOrNull { !it.unicode.isNullOrBlank() }
+        val exactVectorColor = firstVisible?.let { positionColors[it] } ?: Color.TRANSPARENT
+        val exactAlpha = firstVisible?.let { positionAlphas[it] } ?: 1f
 
         val blockId = UUID.randomUUID().toString()
         first.font?.let { blockFonts[blockId] = it }
+        blockAlphas[blockId] = exactAlpha
         blocks.add(
           PdfTextBlock(
             id = blockId,
@@ -352,24 +438,48 @@ class DirectPdfEditorEngine(
     val scaleX = bitmap.width / pageW.coerceAtLeast(1f)
     val scaleY = bitmap.height / pageH.coerceAtLeast(1f)
 
-    // Sample pixels just outside the top/left/right border of the text box
     val topPx = ((pageH - (block.pdfY + block.pdfHeight)) * scaleY).toInt()
     val bottomPx = ((pageH - block.pdfY) * scaleY).toInt()
     val leftPx = (block.pdfX * scaleX).toInt()
     val rightPx = ((block.pdfX + block.pdfWidth) * scaleX).toInt()
 
-    val samplePoints = listOf(
-      (leftPx - 3).coerceIn(0, bitmap.width - 1) to ((topPx + bottomPx) / 2).coerceIn(0, bitmap.height - 1),
-      (rightPx + 3).coerceIn(0, bitmap.width - 1) to ((topPx + bottomPx) / 2).coerceIn(0, bitmap.height - 1),
-      ((leftPx + rightPx) / 2).coerceIn(0, bitmap.width - 1) to (topPx - 3).coerceIn(0, bitmap.height - 1),
-      ((leftPx + rightPx) / 2).coerceIn(0, bitmap.width - 1) to (bottomPx + 3).coerceIn(0, bitmap.height - 1),
-    )
+    val maxX = bitmap.width - 1
+    val maxY = bitmap.height - 1
+    val midY = ((topPx + bottomPx) / 2).coerceIn(0, maxY)
+    val upperY = (topPx + ((bottomPx - topPx) * 0.35f).toInt()).coerceIn(0, maxY)
+    val lowerY = (topPx + ((bottomPx - topPx) * 0.72f).toInt()).coerceIn(0, maxY)
 
-    val colors = samplePoints.map { (x, y) -> bitmap.getPixel(x, y) }
-    // Choose brightest sampled background color (avoids accidentally hitting a border line)
-    return colors.maxByOrNull { c ->
-      Color.red(c) * 0.299f + Color.green(c) * 0.587f + Color.blue(c) * 0.114f
-    } ?: Color.WHITE
+    val samples = ArrayList<Int>(40)
+
+    fun addPx(x: Int, y: Int) {
+      samples.add(bitmap.getPixel(x.coerceIn(0, maxX), y.coerceIn(0, maxY)))
+    }
+
+    // Close perimeter ring around the text box (1-3px outside edges)
+    addPx(leftPx - 2, upperY)
+    addPx(leftPx - 2, midY)
+    addPx(leftPx - 2, lowerY)
+    addPx(leftPx - 5, midY)
+    addPx(rightPx + 2, upperY)
+    addPx(rightPx + 2, midY)
+    addPx(rightPx + 2, lowerY)
+    addPx(rightPx + 5, midY)
+
+    val hSpan = (rightPx - leftPx).coerceAtLeast(4)
+    for (i in 0..5) {
+      val x = leftPx + (hSpan * i) / 5
+      addPx(x, topPx - 2)
+      addPx(x, bottomPx + 2)
+    }
+
+    // Interior whitespace samples across the box (immune to stepping outside colored table cells)
+    for (i in 1..14) {
+      val x = leftPx + (hSpan * i) / 15
+      addPx(x, upperY)
+      addPx(x, lowerY)
+    }
+
+    return dominantClusterMedianColor(samples)
   }
 
   private fun sampleTextColor(
@@ -387,20 +497,20 @@ class DirectPdfEditorEngine(
     val bottomPx = ((pageH - block.pdfY) * scaleY).toInt().coerceIn(topPx + 1, bitmap.height)
 
     val bgLum = luminance(bgColor)
-    val stepX = max(1, (rightPx - leftPx) / 36)
-    val stepY = max(1, (bottomPx - topPx) / 12)
+    val stepX = max(1, (rightPx - leftPx) / 64)
+    val stepY = max(1, (bottomPx - topPx) / 20)
     val candidates = mutableListOf<Pair<Float, Int>>()
 
     for (x in leftPx until rightPx step stepX) {
       for (y in topPx until bottomPx step stepY) {
         val px = bitmap.getPixel(x, y)
         val diff = abs(luminance(px) - bgLum)
-        if (diff > 28f) {
+        if (diff > 22f) {
           candidates.add(diff to px)
         }
       }
     }
-    if (candidates.isEmpty()) return Color.rgb(34, 34, 34)
+    if (candidates.isEmpty()) return Color.TRANSPARENT
     val topCluster = candidates.sortedByDescending { it.first }
       .take(max(3, candidates.size / 4))
       .map { it.second }
@@ -448,6 +558,56 @@ class DirectPdfEditorEngine(
   private fun luminance(c: Int): Float =
     0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
 
+  companion object {
+    internal fun colorDistance(c1: Int, c2: Int): Int =
+      abs(((c1 ushr 16) and 0xFF) - ((c2 ushr 16) and 0xFF)) +
+        abs(((c1 ushr 8) and 0xFF) - ((c2 ushr 8) and 0xFF)) +
+        abs((c1 and 0xFF) - (c2 and 0xFF))
+
+    internal fun blendOverBackground(fgRgb: Int, bgRgb: Int, alpha: Float): Int {
+      val a = alpha.coerceIn(0f, 1f)
+      if (a >= 0.99f) return (0xFF shl 24) or (fgRgb and 0xFFFFFF)
+      val fr = (fgRgb ushr 16) and 0xFF
+      val fg = (fgRgb ushr 8) and 0xFF
+      val fb = fgRgb and 0xFF
+      val br = (bgRgb ushr 16) and 0xFF
+      val bg = (bgRgb ushr 8) and 0xFF
+      val bb = bgRgb and 0xFF
+      val r = (fr * a + br * (1f - a)).roundToInt().coerceIn(0, 255)
+      val g = (fg * a + bg * (1f - a)).roundToInt().coerceIn(0, 255)
+      val b = (fb * a + bb * (1f - a)).roundToInt().coerceIn(0, 255)
+      return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    internal fun dominantClusterMedianColor(samples: List<Int>): Int {
+      if (samples.isEmpty()) return 0xFFFFFFFF.toInt()
+      val buckets = HashMap<Int, MutableList<Int>>()
+      for (c in samples) {
+        val r = (c ushr 16) and 0xFF
+        val g = (c ushr 8) and 0xFF
+        val b = c and 0xFF
+        val key = ((r shr 2) shl 12) or ((g shr 2) shl 6) or (b shr 2)
+        buckets.getOrPut(key) { ArrayList() }.add(c)
+      }
+      val winningBucket = buckets.values.maxByOrNull { it.size } ?: samples
+      val seed = winningBucket.first()
+      val sr = (seed ushr 16) and 0xFF
+      val sg = (seed ushr 8) and 0xFF
+      val sb = seed and 0xFF
+      val cluster = samples.filter { c ->
+        val dr = abs(((c ushr 16) and 0xFF) - sr)
+        val dg = abs(((c ushr 8) and 0xFF) - sg)
+        val db = abs((c and 0xFF) - sb)
+        dr + dg + db <= 12
+      }.ifEmpty { winningBucket }
+      val reds = cluster.map { (it ushr 16) and 0xFF }.sorted()
+      val greens = cluster.map { (it ushr 8) and 0xFF }.sorted()
+      val blues = cluster.map { it and 0xFF }.sorted()
+      val mid = cluster.size / 2
+      return (0xFF shl 24) or (reds[mid] shl 16) or (greens[mid] shl 8) or blues[mid]
+    }
+  }
+
   /**
    * Saves all format-preserving direct edits, added text, highlights, and vector ink strokes
    * directly into a valid offline PDF file while leaving all untouched content and fonts intact.
@@ -465,23 +625,40 @@ class DirectPdfEditorEngine(
       val fontIndex = PdfFontPreserver.buildDocumentFontIndex(doc)
       var unicodeSansFont: PDType0Font? = null
       var unicodeMonoFont: PDType0Font? = null
+      var metricSansFont: PDType0Font? = null
+      var metricSerifFont: PDType0Font? = null
+      var metricMonoFont: PDType0Font? = null
+
+      @SuppressLint("ResourceType")
+      fun loadFontStream(docRef: PDDocument, fontResId: Int): PDType0Font {
+        return context.resources.openRawResource(fontResId).use {
+          PDType0Font.load(docRef, it)
+        }
+      }
 
       fun getUnicodeSans(): PDType0Font {
-        if (unicodeSansFont == null) {
-          context.resources.openRawResource(R.font.plus_jakarta_sans).use {
-            unicodeSansFont = PDType0Font.load(doc, it)
-          }
-        }
-        return unicodeSansFont!!
+        unicodeSansFont?.let { return it }
+        return loadFontStream(doc, R.font.plus_jakarta_sans).also { unicodeSansFont = it }
       }
 
       fun getUnicodeMono(): PDType0Font {
-        if (unicodeMonoFont == null) {
-          context.resources.openRawResource(R.font.jetbrains_mono).use {
-            unicodeMonoFont = PDType0Font.load(doc, it)
-          }
-        }
-        return unicodeMonoFont!!
+        unicodeMonoFont?.let { return it }
+        return loadFontStream(doc, R.font.jetbrains_mono).also { unicodeMonoFont = it }
+      }
+
+      fun getMetricSans(): PDType0Font {
+        metricSansFont?.let { return it }
+        return loadFontStream(doc, R.font.arimo).also { metricSansFont = it }
+      }
+
+      fun getMetricSerif(): PDType0Font {
+        metricSerifFont?.let { return it }
+        return loadFontStream(doc, R.font.tinos).also { metricSerifFont = it }
+      }
+
+      fun getMetricMono(): PDType0Font {
+        metricMonoFont?.let { return it }
+        return loadFontStream(doc, R.font.cousine).also { metricMonoFont = it }
       }
 
       val touchedPages = (
@@ -508,9 +685,9 @@ class DirectPdfEditorEngine(
         val remainingBlocks = mutableListOf<PdfTextBlock>()
         for (block in modifiedBlocks) {
           val maxSingleLineW = (displayW - block.pdfX - rightMarginPt).coerceAtLeast(24f)
+          val estEditedW = block.pdfWidth * (block.editedText.length.coerceAtLeast(1).toFloat() / block.originalText.length.coerceAtLeast(1))
           val fitsInSingleLine = !block.editedText.contains('\n') &&
-            block.editedText.length <= (block.originalText.length + 6) &&
-            (block.pdfWidth * (block.editedText.length.coerceAtLeast(1).toFloat() / block.originalText.length.coerceAtLeast(1))) <= maxSingleLineW
+            (estEditedW * 1.04f) <= maxSingleLineW
           val isUniqueOnPage = (occurrenceCounts[block.originalText.trim()] ?: 0) <= 1
 
           val replacedInStream = if (!block.isDeleted &&
@@ -545,8 +722,8 @@ class DirectPdfEditorEngine(
           // 2) Precision format-preserving edits wrapped safely inside page bounds
           for (block in remainingBlocks) {
             val maxBlockWidthPt = (displayW - block.pdfX - rightMarginPt).coerceAtLeast(24f)
-            val padX = 0.6f
-            val padY = 0.35f
+            val padX = 0.7f
+            val padY = 0.5f
             setNonStrokingIntColor(cs, block.backgroundColorInt)
             cs.addRect(
               (block.pdfX - padX).coerceAtLeast(0f),
@@ -570,6 +747,9 @@ class DirectPdfEditorEngine(
               val fallbackFont = resolveFallbackFontForBlock(
                 block = block,
                 text = block.editedText,
+                getMetricSans = ::getMetricSans,
+                getMetricSerif = ::getMetricSerif,
+                getMetricMono = ::getMetricMono,
                 getUnicodeSans = ::getUnicodeSans,
                 getUnicodeMono = ::getUnicodeMono,
               )
@@ -667,6 +847,9 @@ class DirectPdfEditorEngine(
               choice = added.fontChoice,
               isBold = added.isBold,
               text = added.text,
+              getMetricSans = ::getMetricSans,
+              getMetricSerif = ::getMetricSerif,
+              getMetricMono = ::getMetricMono,
               getUnicodeSans = ::getUnicodeSans,
               getUnicodeMono = ::getUnicodeMono,
             )
@@ -789,11 +972,67 @@ class DirectPdfEditorEngine(
   ): Boolean {
     val trimmedOld = oldText.trim()
     var currentFont: PDFont? = null
+    var currentFontSize = 12f
+    data class TextOpSpan(val tokenIdx: Int, val opName: String, val font: PDFont, val decoded: String)
+    var btRun = mutableListOf<TextOpSpan>()
+
+    fun flushBtRun(): Boolean {
+      if (btRun.size >= 2) {
+        val combined = btRun.joinToString("") { it.decoded }
+        if (combined == oldText || combined.trim() == trimmedOld) {
+          val firstSpan = btRun.first()
+          if (btRun.all { it.font === firstSpan.font }) {
+            val lead = combined.takeWhile { it == ' ' }
+            val trail = combined.takeLastWhile { it == ' ' }
+            val finalStr = if (combined == oldText) newText else "$lead${newText.trim()}$trail"
+            val encoded = PdfFontPreserver.encodeStringForPdfFont(firstSpan.font, finalStr, fontIndex)
+            if (encoded != null) {
+              val firstArg = tokens[firstSpan.tokenIdx - 1]
+              if (firstArg is COSString) {
+                firstArg.setValue(encoded)
+              } else if (firstArg is COSArray) {
+                firstArg.clear()
+                firstArg.add(COSString(encoded))
+              }
+              for (other in btRun.drop(1)) {
+                val otherArg = tokens[other.tokenIdx - 1]
+                if (otherArg is COSString) {
+                  otherArg.setValue(ByteArray(0))
+                } else if (otherArg is COSArray) {
+                  otherArg.clear()
+                }
+              }
+              return true
+            }
+          }
+        }
+      }
+      btRun = mutableListOf()
+      return false
+    }
+
     for (i in tokens.indices) {
       val token = tokens[i]
       if (token is Operator) {
         when (token.name) {
+          "BT", "ET", "Tm", "T*", "TD" -> {
+            if (flushBtRun()) return true
+          }
+          "Td" -> {
+            val dy = if (i >= 1 && tokens[i - 1] is COSNumber) (tokens[i - 1] as COSNumber).floatValue() else 1f
+            val dx = if (i >= 2 && tokens[i - 2] is COSNumber) (tokens[i - 2] as COSNumber).floatValue() else 0f
+            if (abs(dy) >= 0.5f || dx < -2f || dx > currentFontSize * 1.5f) {
+              if (flushBtRun()) return true
+            }
+          }
+          "rg", "RG", "g", "G", "k", "K", "sc", "SC", "scn", "SCN", "cs", "CS" -> {
+            if (flushBtRun()) return true
+          }
           "Tf" -> {
+            if (flushBtRun()) return true
+            if (i >= 1 && tokens[i - 1] is COSNumber) {
+              currentFontSize = (tokens[i - 1] as COSNumber).floatValue().coerceAtLeast(1f)
+            }
             if (i >= 2 && tokens[i - 2] is COSName) {
               val fontKey = tokens[i - 2] as COSName
               currentFont = runCatching { resources.getFont(fontKey) }.getOrNull()
@@ -813,6 +1052,8 @@ class DirectPdfEditorEngine(
                   prev.setValue(encoded)
                   return true
                 }
+              } else if (decoded.isNotEmpty()) {
+                btRun.add(TextOpSpan(i, "Tj", font, decoded))
               }
             }
           }
@@ -837,12 +1078,15 @@ class DirectPdfEditorEngine(
                   prev.add(COSString(encoded))
                   return true
                 }
+              } else if (decoded.isNotEmpty()) {
+                btRun.add(TextOpSpan(i, "TJ", font, decoded))
               }
             }
           }
         }
       }
     }
+    if (flushBtRun()) return true
     return false
   }
 
@@ -883,6 +1127,9 @@ class DirectPdfEditorEngine(
   private fun resolveFallbackFontForBlock(
     block: PdfTextBlock,
     text: String,
+    getMetricSans: () -> PDType0Font,
+    getMetricSerif: () -> PDType0Font,
+    getMetricMono: () -> PDType0Font,
     getUnicodeSans: () -> PDType0Font,
     getUnicodeMono: () -> PDType0Font,
   ): PDFont {
@@ -908,6 +1155,12 @@ class DirectPdfEditorEngine(
         }
       }
       if (canEncode(matchedType1, text)) return matchedType1
+      val metricMatched = when {
+        block.isMonospace -> getMetricMono()
+        block.isSerif -> getMetricSerif()
+        else -> getMetricSans()
+      }
+      if (canEncode(metricMatched, text)) return metricMatched
       val unicodeMatched = if (block.isMonospace) getUnicodeMono() else getUnicodeSans()
       return if (canEncode(unicodeMatched, text)) unicodeMatched else matchedType1
     }
@@ -916,6 +1169,9 @@ class DirectPdfEditorEngine(
       choice = block.fontOverride,
       isBold = block.isBold,
       text = text,
+      getMetricSans = getMetricSans,
+      getMetricSerif = getMetricSerif,
+      getMetricMono = getMetricMono,
       getUnicodeSans = getUnicodeSans,
       getUnicodeMono = getUnicodeMono,
     )
@@ -985,6 +1241,9 @@ class DirectPdfEditorEngine(
     choice: EditorFontChoice,
     isBold: Boolean,
     text: String,
+    getMetricSans: () -> PDType0Font,
+    getMetricSerif: () -> PDType0Font,
+    getMetricMono: () -> PDType0Font,
     getUnicodeSans: () -> PDType0Font,
     getUnicodeMono: () -> PDType0Font,
   ): PDFont {
@@ -995,6 +1254,12 @@ class DirectPdfEditorEngine(
         if (isBold) PDType1Font.HELVETICA_BOLD else PDType1Font.HELVETICA
     }
     if (canEncode(type1Candidate, text)) return type1Candidate
+    val metricCandidate = when (choice) {
+      EditorFontChoice.SERIF -> getMetricSerif()
+      EditorFontChoice.MONO -> getMetricMono()
+      EditorFontChoice.SANS, EditorFontChoice.PRESERVE_ORIGINAL -> getMetricSans()
+    }
+    if (canEncode(metricCandidate, text)) return metricCandidate
     val unicodeFallback = if (choice == EditorFontChoice.MONO) getUnicodeMono() else getUnicodeSans()
     return if (canEncode(unicodeFallback, text)) unicodeFallback else type1Candidate
   }
