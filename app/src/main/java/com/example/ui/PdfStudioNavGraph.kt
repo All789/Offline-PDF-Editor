@@ -224,6 +224,7 @@ fun OfflinePdfStudioApp(
         context.findActivity()?.finishAffinity()
       },
       onDismiss = { showExitConfirmDialog = false },
+      showAdBanner = true,
     )
   }
 

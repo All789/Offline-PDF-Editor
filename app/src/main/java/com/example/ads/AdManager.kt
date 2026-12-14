@@ -192,7 +192,7 @@ fun AdMobBannerBar(
       .testTag("admob_banner_container"),
     contentAlignment = Alignment.Center,
   ) {
-    val adWidthDp = maxWidth.value.toInt().coerceIn(320, 728)
+    val adWidthDp = maxWidth.value.toInt().coerceIn(280, 728)
     val adView = remember(adWidthDp) {
       runCatching {
         AdView(context).apply {

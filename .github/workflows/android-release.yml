@@ -46,9 +46,17 @@ jobs:
         run: |
           VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*versionName\s*=\s*"([^"]+)".*/\1/')
           VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*versionCode\s*=\s*([0-9]+).*/\1/')
-          echo "version_name=${VERSION_NAME:-1.1}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE:-2}" >> "$GITHUB_OUTPUT"
-          echo "Preparing build for Offline PDF Editor v${VERSION_NAME:-1.1} (Build ${VERSION_CODE:-2})"
+          VERSION_NAME="${VERSION_NAME:-1.1}"
+          VERSION_CODE="${VERSION_CODE:-2}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          else
+            RELEASE_TAG="v${VERSION_NAME}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Preparing build for Offline PDF Editor v${VERSION_NAME} (Build ${VERSION_CODE})"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -89,7 +97,7 @@ jobs:
             --no-daemon \
             --max-workers=2 \
             --console=plain \
-            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g"
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Djava.awt.headless=true"
 
       - name: Check Release Signing Secrets
         id: check_secrets
@@ -168,7 +176,7 @@ jobs:
               --no-daemon \
               --max-workers=2 \
               --console=plain \
-              "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g"
+              "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Djava.awt.headless=true"
           fi
 
       - name: Build Debug APK (Fallback when release secrets are not configured)
@@ -180,7 +188,7 @@ jobs:
             --no-daemon \
             --max-workers=2 \
             --console=plain \
-            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g"
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Djava.awt.headless=true"
 
       - name: Verify Signed Release APK
         if: steps.check_secrets.outputs.has_release_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_apk == true)
@@ -222,7 +230,7 @@ jobs:
         if: steps.check_secrets.outputs.has_release_key == 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', steps.app_version.outputs.version_name) }}
+          tag_name: ${{ steps.app_version.outputs.release_tag }}
           name: Offline PDF Editor v${{ steps.app_version.outputs.version_name }} (Build ${{ steps.app_version.outputs.version_code }})
           generate_release_notes: true
           files: |

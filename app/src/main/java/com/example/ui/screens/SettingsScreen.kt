@@ -86,6 +86,7 @@ fun SettingsScreen(
   var subjectText by remember { mutableStateOf("") }
   var messageText by remember { mutableStateOf("") }
   var formNotice by remember { mutableStateOf<String?>(null) }
+  var showPrivacyDialog by remember { mutableStateOf(false) }
 
   fun copyText(label: String, value: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -99,6 +100,13 @@ fun SettingsScreen(
     }.onFailure {
       copyText("URL", url)
     }
+  }
+
+  if (showPrivacyDialog) {
+    PrivacyPolicyDialog(
+      onDismiss = { showPrivacyDialog = false },
+      onOpenWeb = { openUrl(DeveloperInfo.PRIVACY_POLICY_URL) },
+    )
   }
 
   Scaffold(
@@ -208,7 +216,7 @@ fun SettingsScreen(
                 title = "Privacy Policy",
                 subtitle = DeveloperInfo.PRIVACY_POLICY_URL,
                 trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                onClick = { openUrl(DeveloperInfo.PRIVACY_POLICY_URL) },
+                onClick = { showPrivacyDialog = true },
                 onCopy = { copyText("Privacy Policy URL", DeveloperInfo.PRIVACY_POLICY_URL) },
               )
               HorizontalDivider(

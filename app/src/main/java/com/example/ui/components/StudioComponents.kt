@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +38,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,8 +59,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.ads.AdMobBannerBar
 import com.example.data.local.WorkspaceDocumentEntity
 import com.example.data.local.WorkspaceRepository
 import kotlinx.coroutines.Dispatchers
@@ -634,48 +640,103 @@ fun WorkspacePdfPickerDialog(
 fun ExitAppConfirmDialog(
   onConfirmExit: () -> Unit,
   onDismiss: () -> Unit,
+  showAdBanner: Boolean = false,
 ) {
-  AlertDialog(
+  Dialog(
     onDismissRequest = onDismiss,
-    icon = {
-      Icon(
-        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.error,
-      )
-    },
-    title = {
-      Text(text = "Exit App")
-    },
-    text = {
-      Text(
-        text = "Are you sure you want to exit Offline PDF Editor?",
-        style = MaterialTheme.typography.bodyMedium,
-      )
-    },
-    confirmButton = {
-      Button(
-        onClick = onConfirmExit,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = MaterialTheme.colorScheme.error,
-          contentColor = MaterialTheme.colorScheme.onError,
-        ),
-        modifier = Modifier
-          .minimumInteractiveComponentSize()
-          .testTag("exit_confirm_yes_button"),
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = MaterialTheme.shapes.extraLarge,
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 6.dp,
+      border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
+      modifier = Modifier
+        .padding(horizontal = 12.dp)
+        .widthIn(max = 420.dp)
+        .fillMaxWidth()
+        .testTag("exit_confirm_dialog"),
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Text("Yes")
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(28.dp),
+          )
+          Text(
+            text = "Exit App",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+          )
+          Text(
+            text = "Are you sure you want to exit Offline PDF Editor?",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+          )
+        }
+
+        if (showAdBanner) {
+          HorizontalDivider(
+            thickness = 0.7.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+          )
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            AdMobBannerBar(modifier = Modifier.fillMaxWidth())
+          }
+          HorizontalDivider(
+            thickness = 0.7.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+          )
+        }
+
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          OutlinedButton(
+            onClick = onDismiss,
+            modifier = Modifier
+              .weight(1f)
+              .minimumInteractiveComponentSize()
+              .testTag("exit_confirm_no_button"),
+          ) {
+            Text("No")
+          }
+          Button(
+            onClick = onConfirmExit,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.error,
+              contentColor = MaterialTheme.colorScheme.onError,
+            ),
+            modifier = Modifier
+              .weight(1f)
+              .minimumInteractiveComponentSize()
+              .testTag("exit_confirm_yes_button"),
+          ) {
+            Text("Yes")
+          }
+        }
       }
-    },
-    dismissButton = {
-      OutlinedButton(
-        onClick = onDismiss,
-        modifier = Modifier
-          .minimumInteractiveComponentSize()
-          .testTag("exit_confirm_no_button"),
-      ) {
-        Text("No")
-      }
-    },
-  )
+    }
+  }
 }

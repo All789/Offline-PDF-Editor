@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,7 +76,8 @@ import com.example.ui.components.ExitAppConfirmDialog
 import kotlinx.coroutines.delay
 
 object DeveloperInfo {
-  const val DEVELOPER_NAME = "Ismail Nurul Islam"
+  const val APP_NAME = "Offline PDF Editor"
+  const val DEVELOPER_NAME = "ISMAIL NURUL ISLAM"
   const val COUNTRY = "Bangladesh"
   const val EMAIL = "ranahossain82@gmail.com"
   const val WEBSITE_URL = "https://ismailtgdeveloper.blogspot.com"
@@ -94,9 +97,29 @@ fun IntroGateScreen(
   var showConsentCard by remember { mutableStateOf(false) }
   var declinedNotice by remember { mutableStateOf(false) }
   var showExitConfirmDialog by remember { mutableStateOf(false) }
+  var showFullPolicyDialog by remember { mutableStateOf(false) }
 
-  BackHandler(enabled = privacyAccepted == false && !showExitConfirmDialog) {
+  BackHandler(enabled = privacyAccepted == false && !showExitConfirmDialog && !showFullPolicyDialog) {
     showExitConfirmDialog = true
+  }
+
+  if (showFullPolicyDialog) {
+    PrivacyPolicyDialog(
+      onDismiss = { showFullPolicyDialog = false },
+      onOpenWeb = {
+        runCatching {
+          context.startActivity(
+            Intent(Intent.ACTION_VIEW, DeveloperInfo.PRIVACY_POLICY_URL.toUri())
+          )
+        }.onFailure {
+          Toast.makeText(
+            context,
+            "No browser app found to open ${DeveloperInfo.PRIVACY_POLICY_URL}",
+            Toast.LENGTH_LONG,
+          ).show()
+        }
+      },
+    )
   }
 
   if (showExitConfirmDialog) {
@@ -278,7 +301,7 @@ fun IntroGateScreen(
 
             if (!declinedNotice) {
               Text(
-                text = "Offline PDF Editor processes all PDFs, edits, and images 100% locally on your phone. No documents or personal data are uploaded or shared.",
+                text = "Offline PDF Editor processes all PDFs, edits, and images 100% locally on your phone. Documents are never uploaded to our servers.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
               )
@@ -311,7 +334,7 @@ fun IntroGateScreen(
                     modifier = Modifier.size(16.dp),
                   )
                   Text(
-                    text = "Ad-supported free app via Google AdMob when online",
+                    text = "When online, Google AdMob may collect Advertising ID, IP address, and ad/diagnostic data to show ads",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
@@ -339,19 +362,8 @@ fun IntroGateScreen(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                 modifier = Modifier
                   .fillMaxWidth()
-                  .clickable {
-                    runCatching {
-                      context.startActivity(
-                        Intent(Intent.ACTION_VIEW, DeveloperInfo.PRIVACY_POLICY_URL.toUri())
-                      )
-                    }.onFailure {
-                      Toast.makeText(
-                        context,
-                        "No browser app found to open ${DeveloperInfo.PRIVACY_POLICY_URL}",
-                        Toast.LENGTH_LONG,
-                      ).show()
-                    }
-                  },
+                  .clickable { showFullPolicyDialog = true }
+                  .testTag("read_full_privacy_policy_button"),
               ) {
                 Row(
                   modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -443,4 +455,79 @@ fun IntroGateScreen(
       }
     }
   }
+}
+
+@Composable
+fun PrivacyPolicyDialog(
+  onDismiss: () -> Unit,
+  onOpenWeb: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(text = "Privacy Policy — ${DeveloperInfo.APP_NAME}")
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .heightIn(max = 380.dp)
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "App Name: ${DeveloperInfo.APP_NAME}\nPackage: com.ismailtg_pdf.editor.offlineapp\nDeveloper: ${DeveloperInfo.DEVELOPER_NAME} (${DeveloperInfo.COUNTRY})\nContact Email: ${DeveloperInfo.EMAIL}\nEffective Date: December 14, 2026",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+        HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline)
+        Text(
+          text = "1. Local On-Device Document Processing\n" +
+            "${DeveloperInfo.APP_NAME}, developed by ${DeveloperInfo.DEVELOPER_NAME}, processes all PDF editing, text changes, annotations, image-to-PDF conversion, PDF-to-image export, merging, splitting, and rotation 100% locally on your device. Your documents and images are never uploaded to or stored on any developer server.",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          text = "2. Personal Information & Third-Party Advertising (Google AdMob)\n" +
+            "This app itself does not require an account or collect personal profile data. However, when your device is connected to the internet, the app displays banner and interstitial ads through Google AdMob (Google Mobile Ads SDK). Google AdMob may automatically collect and process device identifiers (such as Android Advertising ID / AAID or OAID), IP address (for approximate location), app interaction/ad performance data, and crash/diagnostic logs for ad delivery, frequency capping, fraud prevention, and analytics.",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          text = "3. Device Permissions & File Access\n" +
+            "• Android Photo Picker & Storage Access Framework: Used only when you choose photos or PDF files to edit, convert, or export.\n" +
+            "• Internet & Network State: Used solely to load and display Google AdMob ads when online.\n" +
+            "The app does not access contacts, camera, microphone, SMS, or call logs.",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          text = "4. Data Security, Retention & Children's Privacy\n" +
+            "All saved PDFs and images remain in your device storage under your control and can be deleted at any time. The app is not directed to children under 13, and we do not knowingly collect personal information from children.",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+          text = "5. Contact Developer\n" +
+            "For any privacy questions or requests, contact ${DeveloperInfo.DEVELOPER_NAME} at ${DeveloperInfo.EMAIL}.",
+          style = MaterialTheme.typography.bodySmall,
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = onDismiss,
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("privacy_dialog_close_button"),
+      ) {
+        Text("Close")
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onOpenWeb,
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .testTag("privacy_dialog_open_web_button"),
+      ) {
+        Text("Open Web")
+      }
+    },
+  )
 }
