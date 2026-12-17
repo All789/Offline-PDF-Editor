@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">Offline PDF Editor</string>
+    <string name="intro_tagline">Direct Format-Preserving PDF &amp; Image Studio</string>
+    <string name="intro_offline_badge">100% On-Device Studio</string>
+    <string name="intro_feature_edit">Edit PDF</string>
+    <string name="intro_feature_convert">Convert</string>
+    <string name="intro_feature_private">Private</string>
+    <string name="intro_loading_workspace">Opening Offline Workspace…</string>
+    <string name="intro_skip_button">Skip</string>
+    <string name="intro_logo_description">Offline PDF Editor Logo</string>
 </resources>
