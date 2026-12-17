@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ads.AdMobBannerBar
+import com.example.ads.PreloadedBannerState
+import com.example.ads.PreloadedExitBannerSlot
 import com.example.data.local.WorkspaceDocumentEntity
 import com.example.data.local.WorkspaceRepository
 import kotlinx.coroutines.Dispatchers
@@ -641,6 +643,7 @@ fun ExitAppConfirmDialog(
   onConfirmExit: () -> Unit,
   onDismiss: () -> Unit,
   showAdBanner: Boolean = false,
+  preloadedBanner: PreloadedBannerState? = null,
 ) {
   Dialog(
     onDismissRequest = onDismiss,
@@ -693,13 +696,31 @@ fun ExitAppConfirmDialog(
             thickness = 0.7.dp,
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
           )
-          Box(
+          Column(
             modifier = Modifier
               .fillMaxWidth()
+              .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
               .padding(vertical = 8.dp),
-            contentAlignment = Alignment.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            AdMobBannerBar(modifier = Modifier.fillMaxWidth())
+            Text(
+              text = "Advertisement",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            )
+            if (preloadedBanner != null) {
+              PreloadedExitBannerSlot(
+                bannerState = preloadedBanner,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            } else {
+              AdMobBannerBar(
+                modifier = Modifier.fillMaxWidth(),
+                showTopDivider = false,
+                collapseOnFailure = false,
+              )
+            }
           }
           HorizontalDivider(
             thickness = 0.7.dp,

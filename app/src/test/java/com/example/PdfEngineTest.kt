@@ -90,4 +90,11 @@ class PdfEngineTest {
     )
     assertEquals(true, modified.hasUnsavedChanges)
   }
+
+  @Test
+  fun admobIds_areConfigured() {
+    assertEquals("ca-app-pub-6058390172308737~2245038199", com.example.ads.AdManager.APP_ID)
+    assertEquals("ca-app-pub-6058390172308737/1788550651", com.example.ads.AdManager.BANNER_AD_UNIT_ID)
+    assertEquals("ca-app-pub-6058390172308737/6257957907", com.example.ads.AdManager.INTERSTITIAL_AD_UNIT_ID)
+  }
 }

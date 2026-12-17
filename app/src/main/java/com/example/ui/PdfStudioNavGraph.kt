@@ -60,6 +60,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ads.AdManager
 import com.example.ads.AdMobBannerBar
 import com.example.ads.findActivity
+import com.example.ads.rememberPreloadedExitBanner
 import com.example.data.local.WorkspaceRepository
 import com.example.ui.components.ExitAppConfirmDialog
 import com.example.ui.components.FullscreenZoomImageDialog
@@ -192,6 +193,7 @@ fun OfflinePdfStudioApp(
 
   var previewTarget by remember { mutableStateOf<Pair<File, String>?>(null) }
   var showExitConfirmDialog by remember { mutableStateOf(false) }
+  val preloadedExitBanner = rememberPreloadedExitBanner()
 
   previewTarget?.let { (file, mime) ->
     if (mime == "application/pdf") {
@@ -225,6 +227,7 @@ fun OfflinePdfStudioApp(
       },
       onDismiss = { showExitConfirmDialog = false },
       showAdBanner = true,
+      preloadedBanner = preloadedExitBanner,
     )
   }
 
