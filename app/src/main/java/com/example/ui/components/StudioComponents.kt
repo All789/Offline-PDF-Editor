@@ -655,7 +655,7 @@ fun ExitAppConfirmDialog(
       tonalElevation = 6.dp,
       border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
       modifier = Modifier
-        .padding(horizontal = 12.dp)
+        .padding(horizontal = 8.dp)
         .widthIn(max = 420.dp)
         .fillMaxWidth()
         .testTag("exit_confirm_dialog"),

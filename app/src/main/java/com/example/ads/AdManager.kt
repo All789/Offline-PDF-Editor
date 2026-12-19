@@ -3,6 +3,9 @@ package com.example.ads
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -70,9 +73,16 @@ object AdManager {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val mainHandler = Handler(Looper.getMainLooper())
   private val isInitialized = AtomicBoolean(false)
+  private val isNetworkCallbackRegistered = AtomicBoolean(false)
 
   private val _isSdkReady = MutableStateFlow(false)
   val isSdkReady: StateFlow<Boolean> = _isSdkReady.asStateFlow()
+
+  private val _networkRetryTick = MutableStateFlow(0)
+  val networkRetryTick: StateFlow<Int> = _networkRetryTick.asStateFlow()
+
+  private val _lastBannerError = MutableStateFlow<String?>(null)
+  val lastBannerError: StateFlow<String?> = _lastBannerError.asStateFlow()
 
   @Volatile
   private var isLoadingInterstitial = false
@@ -87,20 +97,82 @@ object AdManager {
   private var lastShownElapsedMs = 0L
 
   fun initialize(context: Context) {
-    if (!isInitialized.compareAndSet(false, true)) return
     val appContext = context.applicationContext
+    registerNetworkListener(appContext)
+    if (!isInitialized.compareAndSet(false, true)) {
+      if (_isSdkReady.value && interstitialAd == null && !isLoadingInterstitial) {
+        mainHandler.post { preloadInterstitial(appContext) }
+      }
+      return
+    }
     scope.launch {
       runCatching {
-        MobileAds.initialize(appContext) {
-          Log.d(TAG, "Google Mobile Ads SDK initialized successfully.")
-          _isSdkReady.value = true
-          mainHandler.post { preloadInterstitial(appContext) }
+        MobileAds.initialize(appContext) { status ->
+          val adapterSummary = status.adapterStatusMap.entries.joinToString { (name, info) ->
+            "$name=${info.initializationState}"
+          }
+          Log.d(TAG, "Google Mobile Ads SDK initialized. Adapters: $adapterSummary")
+          mainHandler.post {
+            _isSdkReady.value = true
+            preloadInterstitial(appContext)
+          }
         }
       }.onFailure { err ->
         Log.e(TAG, "Google Mobile Ads SDK initialization failed: ${err.message}", err)
         isInitialized.set(false)
       }
     }
+  }
+
+  private fun registerNetworkListener(appContext: Context) {
+    if (!isNetworkCallbackRegistered.compareAndSet(false, true)) return
+    runCatching {
+      val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return
+      cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+          Log.d(TAG, "Network became available; triggering ad recovery.")
+          _networkRetryTick.value = _networkRetryTick.value + 1
+          mainHandler.post {
+            if (!isInitialized.get()) {
+              initialize(appContext)
+            } else if (_isSdkReady.value && interstitialAd == null) {
+              interstitialRetryCount = 0
+              preloadInterstitial(appContext)
+            }
+          }
+        }
+      })
+    }.onFailure { err ->
+      Log.w(TAG, "Network listener registration skipped: ${err.message}")
+      isNetworkCallbackRegistered.set(false)
+    }
+  }
+
+  fun isOnline(context: Context): Boolean {
+    return runCatching {
+      val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return@runCatching true
+      val network = cm.activeNetwork ?: return@runCatching false
+      val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+      caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(true)
+  }
+
+  fun formatAdError(error: LoadAdError): String {
+    val label = when (error.code) {
+      AdRequest.ERROR_CODE_INTERNAL_ERROR -> "INTERNAL_ERROR"
+      AdRequest.ERROR_CODE_INVALID_REQUEST -> "INVALID_REQUEST"
+      AdRequest.ERROR_CODE_NETWORK_ERROR -> "NETWORK_ERROR"
+      AdRequest.ERROR_CODE_NO_FILL -> "NO_FILL"
+      else -> "CODE_${error.code}"
+    }
+    return "$label (${error.code}): ${error.message}"
+  }
+
+  fun recordBannerError(message: String?) {
+    _lastBannerError.value = message
   }
 
   fun preloadInterstitial(context: Context) {
@@ -124,7 +196,7 @@ object AdManager {
               }
 
               override fun onAdFailedToLoad(error: LoadAdError) {
-                Log.w(TAG, "Interstitial failed to load (code=${error.code}): ${error.message}")
+                Log.w(TAG, "Interstitial failed to load: ${formatAdError(error)}")
                 interstitialAd = null
                 isLoadingInterstitial = false
                 if (interstitialRetryCount < MAX_INTERSTITIAL_RETRIES) {
@@ -210,9 +282,21 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private enum class BannerLoadState {
+  IDLE,
   LOADING,
   LOADED,
   FAILED,
+}
+
+private fun exactAdLayoutParams(
+  context: Context,
+  adSize: AdSize,
+): FrameLayout.LayoutParams {
+  val widthPx = runCatching { adSize.getWidthInPixels(context) }.getOrDefault(-1)
+  val heightPx = runCatching { adSize.getHeightInPixels(context) }.getOrDefault(-1)
+  val safeW = if (widthPx > 0) widthPx else ViewGroup.LayoutParams.MATCH_PARENT
+  val safeH = if (heightPx > 0) heightPx else ViewGroup.LayoutParams.WRAP_CONTENT
+  return FrameLayout.LayoutParams(safeW, safeH, Gravity.CENTER)
 }
 
 /**
@@ -221,6 +305,7 @@ private enum class BannerLoadState {
  */
 class PreloadedBannerState(
   val adView: AdView?,
+  val adSize: AdSize,
   val bannerHeightDp: Int,
   private val isLoadedProvider: () -> Boolean,
   private val reloadAction: () -> Unit,
@@ -234,31 +319,40 @@ fun rememberPreloadedExitBanner(): PreloadedBannerState {
   val context = LocalContext.current
   val hostContext = remember(context) { context.findActivity() ?: context }
   val sdkReady by AdManager.isSdkReady.collectAsStateWithLifecycle()
-  var loadState by remember { mutableStateOf(BannerLoadState.LOADING) }
+  val networkRetryTick by AdManager.networkRetryTick.collectAsStateWithLifecycle()
+  var loadState by remember { mutableStateOf(BannerLoadState.IDLE) }
   var retryAttempt by remember { mutableIntStateOf(0) }
+  val isRequestInFlight = remember { AtomicBoolean(false) }
 
   LaunchedEffect(Unit) {
     AdManager.initialize(hostContext)
   }
 
+  val adSize = remember { AdSize.BANNER }
+
   val adView = remember(hostContext) {
     runCatching {
       AdView(hostContext).apply {
         adUnitId = AdManager.BANNER_AD_UNIT_ID
-        setAdSize(AdSize.BANNER)
-        layoutParams = FrameLayout.LayoutParams(
-          ViewGroup.LayoutParams.WRAP_CONTENT,
-          ViewGroup.LayoutParams.WRAP_CONTENT,
-          Gravity.CENTER,
-        )
+        setAdSize(adSize)
+        layoutParams = exactAdLayoutParams(hostContext, adSize)
         adListener = object : AdListener() {
           override fun onAdLoaded() {
             Log.d("AdManager", "Exit dialog banner ad loaded.")
+            isRequestInFlight.set(false)
+            AdManager.recordBannerError(null)
             loadState = BannerLoadState.LOADED
           }
 
+          override fun onAdImpression() {
+            Log.d("AdManager", "Exit dialog banner impression recorded.")
+          }
+
           override fun onAdFailedToLoad(error: LoadAdError) {
-            Log.w("AdManager", "Exit dialog banner failed (code=${error.code}): ${error.message}")
+            val formatted = AdManager.formatAdError(error)
+            Log.w("AdManager", "Exit dialog banner failed: $formatted")
+            isRequestInFlight.set(false)
+            AdManager.recordBannerError(formatted)
             loadState = BannerLoadState.FAILED
           }
         }
@@ -266,17 +360,31 @@ fun rememberPreloadedExitBanner(): PreloadedBannerState {
     }.getOrNull()
   }
 
-  LaunchedEffect(adView, sdkReady, retryAttempt) {
+  // Reset retries and re-attempt immediately when network connectivity recovers
+  LaunchedEffect(networkRetryTick) {
+    if (networkRetryTick > 0 && loadState == BannerLoadState.FAILED && !isRequestInFlight.get()) {
+      retryAttempt = 0
+      loadState = BannerLoadState.IDLE
+    }
+  }
+
+  LaunchedEffect(adView, sdkReady, retryAttempt, networkRetryTick) {
     val view = adView ?: return@LaunchedEffect
     if (!sdkReady) return@LaunchedEffect
     if (loadState == BannerLoadState.LOADED) return@LaunchedEffect
+    if (isRequestInFlight.get()) return@LaunchedEffect
     if (retryAttempt > 0) {
       delay(retryAttempt * 6_000L)
+    }
+    if (loadState == BannerLoadState.LOADED || !isRequestInFlight.compareAndSet(false, true)) {
+      return@LaunchedEffect
     }
     loadState = BannerLoadState.LOADING
     runCatching {
       view.loadAd(AdRequest.Builder().build())
-    }.onFailure {
+    }.onFailure { err ->
+      Log.w("AdManager", "Exit dialog banner loadAd threw: ${err.message}")
+      isRequestInFlight.set(false)
       loadState = BannerLoadState.FAILED
     }
   }
@@ -289,6 +397,7 @@ fun rememberPreloadedExitBanner(): PreloadedBannerState {
 
   DisposableEffect(adView) {
     onDispose {
+      isRequestInFlight.set(false)
       runCatching {
         (adView?.parent as? ViewGroup)?.removeView(adView)
         adView?.destroy()
@@ -299,13 +408,23 @@ fun rememberPreloadedExitBanner(): PreloadedBannerState {
   return remember(adView) {
     PreloadedBannerState(
       adView = adView,
-      bannerHeightDp = AdSize.BANNER.height.coerceAtLeast(50),
+      adSize = adSize,
+      bannerHeightDp = adSize.height.coerceAtLeast(50),
       isLoadedProvider = { loadState == BannerLoadState.LOADED },
       reloadAction = {
         val view = adView ?: return@PreloadedBannerState
-        if (AdManager.isSdkReady.value && loadState != BannerLoadState.LOADED) {
+        // Guard against firing a duplicate overlapping request while one is already in flight
+        if (AdManager.isSdkReady.value &&
+          loadState != BannerLoadState.LOADED &&
+          isRequestInFlight.compareAndSet(false, true)
+        ) {
           loadState = BannerLoadState.LOADING
-          runCatching { view.loadAd(AdRequest.Builder().build()) }
+          runCatching {
+            view.loadAd(AdRequest.Builder().build())
+          }.onFailure {
+            isRequestInFlight.set(false)
+            loadState = BannerLoadState.FAILED
+          }
         }
       },
     )
@@ -318,9 +437,24 @@ fun PreloadedExitBannerSlot(
   modifier: Modifier = Modifier,
 ) {
   val view = bannerState.adView ?: return
+  val lifecycleOwner = LocalLifecycleOwner.current
 
   LaunchedEffect(view) {
     bannerState.ensureLoaded()
+  }
+
+  DisposableEffect(lifecycleOwner, view) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> runCatching { view.resume() }
+        Lifecycle.Event.ON_PAUSE -> runCatching { view.pause() }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
   }
 
   Box(
@@ -338,14 +472,7 @@ fun PreloadedExitBannerSlot(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
           )
-          addView(
-            view,
-            FrameLayout.LayoutParams(
-              ViewGroup.LayoutParams.WRAP_CONTENT,
-              ViewGroup.LayoutParams.WRAP_CONTENT,
-              Gravity.CENTER,
-            ),
-          )
+          addView(view, exactAdLayoutParams(ctx, bannerState.adSize))
           runCatching { view.resume() }
         }
       },
@@ -373,6 +500,7 @@ fun AdMobBannerBar(
   val hostContext = remember(context) { context.findActivity() ?: context }
   val lifecycleOwner = LocalLifecycleOwner.current
   val sdkReady by AdManager.isSdkReady.collectAsStateWithLifecycle()
+  val networkRetryTick by AdManager.networkRetryTick.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) {
     AdManager.initialize(hostContext)
@@ -385,9 +513,15 @@ fun AdMobBannerBar(
       .testTag("admob_banner_container"),
     contentAlignment = Alignment.Center,
   ) {
-    val adWidthDp = maxWidth.value.toInt().coerceIn(280, 728)
-    var loadState by remember(adWidthDp) { mutableStateOf(BannerLoadState.LOADING) }
+    val rawWidth = if (maxWidth.value.isFinite() && maxWidth.value > 0f) {
+      maxWidth.value.toInt()
+    } else {
+      360
+    }
+    val adWidthDp = rawWidth.coerceIn(320, 728)
+    var loadState by remember(adWidthDp) { mutableStateOf(BannerLoadState.IDLE) }
     var retryAttempt by remember(adWidthDp) { mutableIntStateOf(0) }
+    val isRequestInFlight = remember(adWidthDp) { AtomicBoolean(false) }
 
     val adSize = remember(hostContext, adWidthDp) {
       runCatching {
@@ -401,18 +535,24 @@ fun AdMobBannerBar(
         AdView(hostContext).apply {
           adUnitId = AdManager.BANNER_AD_UNIT_ID
           setAdSize(adSize)
-          layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-          )
+          layoutParams = exactAdLayoutParams(hostContext, adSize)
           adListener = object : AdListener() {
             override fun onAdLoaded() {
               Log.d("AdManager", "Banner ad loaded (width=${adWidthDp}dp).")
+              isRequestInFlight.set(false)
+              AdManager.recordBannerError(null)
               loadState = BannerLoadState.LOADED
             }
 
+            override fun onAdImpression() {
+              Log.d("AdManager", "Banner ad impression recorded.")
+            }
+
             override fun onAdFailedToLoad(error: LoadAdError) {
-              Log.w("AdManager", "Banner ad failed to load (code=${error.code}): ${error.message}")
+              val formatted = AdManager.formatAdError(error)
+              Log.w("AdManager", "Banner ad failed to load: $formatted")
+              isRequestInFlight.set(false)
+              AdManager.recordBannerError(formatted)
               loadState = BannerLoadState.FAILED
             }
           }
@@ -420,18 +560,31 @@ fun AdMobBannerBar(
       }.getOrNull()
     }
 
-    LaunchedEffect(adView, sdkReady, retryAttempt) {
+    // Automatically recover and re-request when internet connection comes back
+    LaunchedEffect(networkRetryTick) {
+      if (networkRetryTick > 0 && loadState == BannerLoadState.FAILED && !isRequestInFlight.get()) {
+        retryAttempt = 0
+        loadState = BannerLoadState.IDLE
+      }
+    }
+
+    LaunchedEffect(adView, sdkReady, retryAttempt, networkRetryTick) {
       val view = adView ?: return@LaunchedEffect
       if (!sdkReady) return@LaunchedEffect
       if (loadState == BannerLoadState.LOADED) return@LaunchedEffect
+      if (isRequestInFlight.get()) return@LaunchedEffect
       if (retryAttempt > 0) {
         delay(retryAttempt * 6_000L)
+      }
+      if (loadState == BannerLoadState.LOADED || !isRequestInFlight.compareAndSet(false, true)) {
+        return@LaunchedEffect
       }
       loadState = BannerLoadState.LOADING
       runCatching {
         view.loadAd(AdRequest.Builder().build())
       }.onFailure { err ->
         Log.w("AdManager", "Banner loadAd exception: ${err.message}")
+        isRequestInFlight.set(false)
         loadState = BannerLoadState.FAILED
       }
     }
@@ -453,6 +606,7 @@ fun AdMobBannerBar(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+          isRequestInFlight.set(false)
           lifecycleOwner.lifecycle.removeObserver(observer)
           runCatching {
             (adView.parent as? ViewGroup)?.removeView(adView)
@@ -461,7 +615,8 @@ fun AdMobBannerBar(
         }
       }
 
-      // Always keep AndroidView mounted in the hierarchy so AdMob's WebView can measure & render.
+      // Keep AndroidView mounted with non-zero height while loading or retrying so AdMob's WebView
+      // always measures properly, and auto-expands again when network recovery resets loadState.
       val containerHeight = if (collapseOnFailure && loadState == BannerLoadState.FAILED && retryAttempt >= 3) {
         0.dp
       } else {
@@ -491,14 +646,8 @@ fun AdMobBannerBar(
                   ViewGroup.LayoutParams.MATCH_PARENT,
                   ViewGroup.LayoutParams.WRAP_CONTENT,
                 )
-                addView(
-                  adView,
-                  FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER,
-                  ),
-                )
+                addView(adView, exactAdLayoutParams(ctx, adSize))
+                runCatching { adView.resume() }
               }
             },
             onRelease = { container ->

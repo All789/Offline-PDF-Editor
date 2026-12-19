@@ -130,6 +130,14 @@ fun OfflinePdfStudioApp(
   val privacyAccepted by studioViewModel.privacyAccepted.collectAsStateWithLifecycle()
   var hasPassedIntro by remember { mutableStateOf(false) }
 
+  // Only initialize AdMob after the user has explicitly accepted the Privacy Policy.
+  // For returning users, this runs during the opening intro so ads are ready immediately on Home.
+  LaunchedEffect(privacyAccepted) {
+    if (privacyAccepted == true) {
+      AdManager.initialize(context)
+    }
+  }
+
   if (!hasPassedIntro || privacyAccepted != true) {
     IntroGateScreen(
       privacyAccepted = privacyAccepted,
@@ -140,7 +148,6 @@ fun OfflinePdfStudioApp(
   }
 
   LaunchedEffect(Unit) {
-    AdManager.initialize(context)
     studioViewModel.messages.collect { msg ->
       snackbarHostState.showSnackbar(msg)
     }
