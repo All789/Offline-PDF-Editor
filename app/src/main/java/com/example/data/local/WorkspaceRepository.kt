@@ -89,7 +89,7 @@ class WorkspaceRepository(private val context: Context) {
     val sanitized = leafName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('.').ifBlank { "${prefix}.pdf" }
     val tempDir = getTempDir()
     val target = File(tempDir, "${System.currentTimeMillis()}_$sanitized")
-    require(target.canonicalPath.startsWith(tempDir.canonicalPath)) {
+    require(target.canonicalPath.startsWith(tempDir.canonicalPath + File.separator)) {
       "Invalid file path."
     }
     context.contentResolver.openInputStream(uri)?.use { input ->
