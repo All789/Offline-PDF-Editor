@@ -525,7 +525,7 @@ fun AdMobBannerBar(
 
     val adSize = remember(hostContext, adWidthDp) {
       runCatching {
-        AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(hostContext, adWidthDp)
+        AdSize.getLargeAnchoredAdaptiveBannerAdSize(hostContext, adWidthDp)
       }.getOrDefault(AdSize.BANNER)
     }
     val bannerHeightDp = remember(adSize) { adSize.height.coerceAtLeast(50).dp }
